@@ -1,0 +1,76 @@
+#------Experiments to test (separated with commas)-----
+# ET: The following likelihoods are a suggested setup for reproducing the DESI results with PantheonPlus.
+# ET: Here for simplicity I've used the Planck_lite likelihood but we can always use the full one. Planck_lite is a foreground-marginalised likelihood version of the full Planck likelihood to accelerate parameter inference 
+# ET: In the next line we specify which data we want to use. These must have the same name as in the montepython/likelihoods folder
+# ET: We order the likelihoods roughly by complexity: first Planck, then SN PatheonPlus, then DESI and finally (optionally) a gaussian prior on the sh0es value for the magnitude Mb
+data.experiments=['Planck_highl_TTTEEE_lite', 'Planck_lowl_EE', 'Planck_lowl_TT','Pantheon_Plus','bao_DESI_Y1_DV','bao_DESI_Y1_DA_DH','sh0es_Mb_22']
+# ET: We can ignore the next line for now, it's just a sampling parameter particularly relevant for the planck likelihood
+#data.over_sampling=[1, 5,5]
+
+#------ Parameter list -------
+
+# ET: Here we list the cosmological parameters and their priors. The array must have the following shape:
+# data.parameters[class name] = [mean, min, max, 1-sigma, scale, role]
+# - if min max irrelevant, put to None
+# - if fixed, put 1-sigma to 0
+# - if scale irrelevant, put to 1, otherwise to the appropriate factor
+# - role is either 'cosmo', 'nuisance' or 'derived'. You should put the derived
+# parameters at the end, and in case you are using the `-j fast` Cholesky
+# decomposition, you should order your nuisance parameters from slowest to
+# fastest.
+
+# ET: The first block is the 6 standard LCDM parameters
+# Priors from table 9 of arXiv: 2007.08991
+data.parameters['omega_b']    = [2.249, 2., 2.5, 0.016, 0.01,'cosmo']
+data.parameters['omega_cdm']   = [0.1120, 0.1,  0.15, 0.0016,1,  'cosmo']
+data.parameters['n_s']      = [0.963, 0.93,1., 0.004, 1,  'cosmo']
+data.parameters['H0']  = [ 68,   55, 80,    0.1,    1, 'cosmo']
+data.parameters['ln10^{10}A_s'] = [  3.0447,   2.9, 3.2,      0.96,    1, 'cosmo']
+data.parameters['tau_reio']    = [0.085, 0.02,0.08, 0.0044,1,  'cosmo']
+# ET: Here we add the w0wa parameters with the same priors as used in DESI
+data.parameters['w0_fld']      = [  0,   -3, 1.,      0.001, 1, 'cosmo']
+data.parameters['wa_fld']      = [  0,   -3, 2.,      0.001, 1, 'cosmo']
+
+
+# Nuisance parameter list, same call, except the name does not have to be a class name
+# ET: These will be parameters specific to each likelihood, e.g. the absolute magnitude of the SN Mb
+
+data.parameters['A_planck']          = [ 1.00061,   0.9,   1.1,     0.0025,     1, 'nuisance']
+
+data.parameters['M']	   = [-19.2, -19.6, -18.8, 0.02,  1, 'nuisance']
+
+# Derived parameters list
+# ET: These will be parameters that can be derived from the sampled cosmological parameters and that we also want to compute like sigma8, H0 or Omega0_fld
+#data.parameters['Omega_Lambda'] = [0,       None, None, 0,1,  'derived']
+data.parameters['Omega_m'] = [0,       None, None, 0,1,  'derived']
+data.parameters['Omega0_fld']    = [1, None, None, 0,     1,   'derived']
+data.parameters['z_reio']          = [1, None, None, 0,     1,   'derived']
+data.parameters['YHe']                 = [1, None, None, 0,         1,   'derived']
+data.parameters['100*theta_s'] = [0, None, None, 0,         1,   'derived']
+data.parameters['h']       = [0,       None, None, 0,1,  'derived']
+data.parameters['sigma8']              = [0, None, None, 0,         1,   'derived']
+data.parameters['rs_d'] = [0,       None, None, 0,1,  'derived']
+
+# ET: # Other cosmo parameters (fixed parameters, precision parameters, etc.) that we want to fix for the code such as the fact that Omega_Lambda is set to 0
+data.cosmo_arguments['Omega_Lambda'] = 0
+#data.cosmo_arguments['fluid_equation_of_state'] = CLP
+data.cosmo_arguments['sBBN file'] = data.path['cosmo']+'/external/bbn/sBBN.dat'
+# BBN file path is automatically set to match CLASS version if 'sBBN file' is requested
+# You can force the code to use the exact BBN file passed above with flag
+#data.custom_bbn_file = True
+
+data.cosmo_arguments['k_pivot'] = 0.05
+
+# The base model features two massless
+# and one massive neutrino with m=0.06eV.
+# The settings below ensures that Neff=3.046
+# and m/omega = 93.14 eV
+data.cosmo_arguments['N_ur'] = 2.0328
+data.cosmo_arguments['N_ncdm'] = 1
+data.cosmo_arguments['m_ncdm'] = 0.06
+data.cosmo_arguments['T_ncdm'] = 0.71611
+
+# These two are required to get sigma8 as a derived parameter
+# (class must compute the P(k) until sufficient k)
+data.cosmo_arguments['output'] = 'mPk'
+data.cosmo_arguments['P_k_max_h/Mpc'] = 1.
