@@ -11,10 +11,11 @@
 #SBATCH --array=0-25             
 #SBATCH --partition=lupm
 
+set -e
 # Activate environment
 source ~/lenstronomyenv/bin/activate
 
 echo "Submitting Slurm job for realisation $SLURM_ARRAY_TASK_ID"
 
 # Run Python with the realisation index passed as argument
-python -u LOS_sampling_cosmo-slics.py $SLURM_ARRAY_TASK_ID
+python -u LOS_sampling_cosmo-slics.py "$SLURM_ARRAY_TASK_ID" "$@"

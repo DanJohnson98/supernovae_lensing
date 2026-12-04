@@ -65,6 +65,9 @@ class EmptyBeamDiagnosticTests(unittest.TestCase):
                 writer.writeheader()
                 writer.writerow(dict(ID='00', **self.cosmo))
             (data_dir / 'COSMO-SLICS_redshifts.csv').write_text('0.218;0.129;0.042\n'*26)
+            (data_dir / 'checkpoints_00').write_text('0.218\n0.129\n0.042\n')
+            sources = [0.264587254027, 0.173164242733, 0.085261775149]
+            (data_dir / 'checkpoints_00_zs').write_text('\n'.join(map(str, sources)))
             distributions = []
             for z in redshifts:
                 g = plane_geometry(z, self.cosmo)
@@ -78,17 +81,19 @@ class EmptyBeamDiagnosticTests(unittest.TestCase):
                 for i, (z, d) in enumerate(zip(redshifts, distributions)):
                     writer.writerows((i, z, k, mu) for k, mu in zip(d['sampled_kappas'], d['delta_mus']))
             original = (data_dir / '00_results.csv').read_bytes()
-            results = [run(data_dir, data_dir / fmt, fmt, ['00']) for fmt in ('csv', 'pickle')]
+            results = [run(data_dir, data_dir / fmt, fmt, ['00'], z_planes_dir=data_dir)
+                       for fmt in ('csv', 'pickle')]
             self.assertEqual(results[0], results[1])
             self.assertEqual([r['candidate_n_slabs'] for r in results[0]], [3, 2, 1])
+            self.assertEqual([r['source_redshift'] for r in results[0]], sources)
             self.assertEqual((data_dir / '00_results.csv').read_bytes(), original)
             with open(data_dir / 'csv' / 'empty_beam_audit.csv', newline='') as file:
                 self.assertEqual(len(list(csv.DictReader(file))), 3)
             rows = original.decode().splitlines()
             rows[1] = rows[1].replace('0,0.218,', '0,0.219,')
             (data_dir / '00_results.csv').write_text('\n'.join(rows))
-            with self.assertRaisesRegex(ValueError, 'wrong redshift'):
-                run(data_dir, data_dir / 'bad', 'csv', ['00'])
+            with self.assertRaisesRegex(ValueError, 'filename redshift mismatch'):
+                run(data_dir, data_dir / 'bad', 'csv', ['00'], z_planes_dir=data_dir)
 
 
 if __name__ == '__main__':

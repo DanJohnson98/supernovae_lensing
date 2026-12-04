@@ -8,10 +8,11 @@ import sys
 import random
 import csv
 import pickle
+from pathlib import Path
 from multiprocessing import Pool, cpu_count
 
 import matplotlib.pyplot as plt
-from astropy.cosmology import WMAP9 as cosmo
+from convert_cosmo_slics_to_csv import default_z_planes_dir, load_source_redshifts
 
 ################################################ Settings ###############################################################
 
@@ -31,14 +32,6 @@ redshift_data_path = 'Data/COSMO-SLICS/COSMO-SLICS_redshifts.csv'
 
 # map size
 npix = 7745
-
-################################################ Cosmology #############################################################
-
-
-def chi(z):
-    """Comoving distance at redshift z."""
-    return cosmo.comoving_distance(z).value
-
 
 ###################################### Load redshift lists ############################################################
 
@@ -61,10 +54,6 @@ def get_redshift_strings_from_row(all_redshifts, row_index):
 def process_redshift(z_index, z_names, realisation_index):
     """Load and process a single redshift map."""
     z_name = z_names[z_index]
-    z_val = float(z_name)
-    chi_val = chi(z_val)
-    
-    
     filename = f'{realisations[realisation_index]}/{z_name}kappa_weight.dat_LOS_cone1'
     fname1 = os.path.join(path_data, filename)
     
@@ -79,11 +68,10 @@ def process_redshift(z_index, z_names, realisation_index):
         kappa = map.flatten()
         kappa = kappa[kappa > -1e25] # Mask invalid pixels
     
-        return z_val, chi_val, kappa
+        return kappa
     
-    except Exception as e:
-        print(f"❌ Failed to load z = {z_val}: {e}")
-        return None
+    except (OSError, ValueError) as e:
+        raise RuntimeError(f"Failed to load {fname1}") from e
 
 
 def run_all_redshifts(z_names, realisation_index):
@@ -94,12 +82,7 @@ def run_all_redshifts(z_names, realisation_index):
         )
 
 
-    results = [r for r in results if r is not None]
-    if results:
-        z_vals, chi_vals, kappa_maps = zip(*results)
-        return list(z_vals), list(chi_vals), list(kappa_maps)
-    else:
-        return [], [], []
+    return results
 
 ################################################ Δμ computation ########################################################
 
@@ -110,7 +93,7 @@ def delta_mu(kappas):
     return -2.5 * np.log10(A)
 
 
-def process_delta_mu(z_index, kappa_maps, z_names, num_samples, seed=None):
+def process_delta_mu(z_index, kappa_maps, z_names, source_redshifts, num_samples, seed=None):
     z_name = z_names[z_index]
     z_value = float(z_name)
     
@@ -121,16 +104,16 @@ def process_delta_mu(z_index, kappa_maps, z_names, num_samples, seed=None):
     dmu_list = delta_mu(kappas)
     
     
-    print(f"✓ Computed Δμ for z = {z_value}")
+    print(f"✓ Computed Δμ for lens z = {z_value}, source z = {source_redshifts[z_index]}")
     return {'sampled_kappas':kappas,
-       'delta_mus':dmu_list}
+       'delta_mus':dmu_list, 'lens_redshift':z_value, 'source_redshift':source_redshifts[z_index]}
 
     
-def run_all_delta_mu(kappa_maps, z_names, num_samples):
+def run_all_delta_mu(kappa_maps, z_names, source_redshifts, num_samples):
     with Pool(cpu_count()) as pool:
         results = pool.starmap(
             process_delta_mu,
-            [(i, kappa_maps, z_names, num_samples, i) for i in range(len(z_names))]
+            [(i, kappa_maps, z_names, source_redshifts, num_samples, i) for i in range(len(z_names))]
             )
         
     
@@ -144,15 +127,17 @@ def run_all_delta_mu(kappa_maps, z_names, num_samples):
 if __name__ == "__main__":
     realisation_index = int(sys.argv[1])
     z_names = get_redshift_strings_from_row(redshift_lists, realisation_index)
+    z_planes_dir = Path(sys.argv[2]) if len(sys.argv) > 2 else default_z_planes_dir
+    source_redshifts = load_source_redshifts(z_planes_dir, realisations[realisation_index], z_names)
     
     print(f"▶ Starting realisation {realisations[realisation_index]}")
     
     # Load maps
-    z_vals, chi_vals, kappa_maps = run_all_redshifts(z_names, realisation_index)
+    kappa_maps = run_all_redshifts(z_names, realisation_index)
     print(f"✅ Loaded {len(kappa_maps)} maps for {realisations[realisation_index]}")
     
     # Compute Δμ distributions
-    delta_mu_distributions = run_all_delta_mu(kappa_maps, z_names, num_samples)
+    delta_mu_distributions = run_all_delta_mu(kappa_maps, z_names, source_redshifts, num_samples)
     print(f"✅ Computed Δμ distributions for {len(delta_mu_distributions)} redshifts")
     
     # Save results

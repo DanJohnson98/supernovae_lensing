@@ -14,13 +14,16 @@ import numpy as np
 from astropy.cosmology import FlatwCDM
 from scipy.optimize import brentq
 
-from convert_cosmo_slics_to_csv import load_all_redshifts, realisations
+from convert_cosmo_slics_to_csv import (
+    default_z_planes_dir, load_all_redshifts, load_source_redshifts, realisations,
+    validate_csv_redshifts, validate_result_redshifts,
+)
 from fit_cosmo_slics import empty_beam_delta_mu, load_cosmologies
 
 
 ################################################ Plane geometry #########################################
 
-def plane_geometry(z_label, cosmo, slab_width=252.5):
+def plane_geometry(z_label, cosmo, slab_width=252.5, source_redshift=None):
     """Test rounded labels against slab centres/backs; source planes remain hypotheses.
 
     Distances and slab_width are in Mpc/h. A filename can contain the lens
@@ -52,6 +55,11 @@ def plane_geometry(z_label, cosmo, slab_width=252.5):
     n = source_n if kind == 'source' else lens_n
     chi_s = n * slab_width
     z_source = redshift(chi_s)
+    if source_redshift is not None:
+        if not np.isfinite(source_redshift) or source_redshift <= z_label:
+            raise ValueError('Expected source redshift behind the lens label')
+        chi_s = distance(source_redshift)
+    actual_source = z_source if source_redshift is None else source_redshift
     centres = (np.arange(n)+0.5)*slab_width
     z_lens = np.array([redshift(chi) for chi in centres])
     prefactor = 1.5 * cosmo['OM'] / (299792.458/100)**2
@@ -65,11 +73,12 @@ def plane_geometry(z_label, cosmo, slab_width=252.5):
     K_midpoint = weights.sum()
     K_simpson = np.sum((edge_weights[:-1]+4*weights+edge_weights[1:])/6)
     e_label = empty_beam_delta_mu(z_label, cosmo['OM'], cosmo['w0'])
-    e_source = empty_beam_delta_mu(z_source, cosmo['OM'], cosmo['w0'])
+    e_source = empty_beam_delta_mu(actual_source, cosmo['OM'], cosmo['w0'])
     K_label, K_source = np.expm1(np.log(10)/5*np.array([e_label, e_source]))
     return dict(label_kind=kind, redshift_label=z_label, chi_label_Mpch=chi_label,
                 lens_grid_residual_Mpch=lens_residual, source_grid_residual_Mpch=source_residual,
                 candidate_n_slabs=n, candidate_source_redshift=z_source,
+                source_redshift=actual_source,
                 K_label=K_label, K_source=K_source, K_midpoint=K_midpoint, K_simpson=K_simpson,
                 midpoint_over_source=K_midpoint/K_source,
                 endpoint_label=e_label, endpoint_source=e_source,
@@ -79,28 +88,38 @@ def plane_geometry(z_label, cosmo, slab_width=252.5):
 
 ################################################ Sample audits ##########################################
 
-def load_samples(data_dir, realisation, redshifts, input_format):
+def load_samples(data_dir, realisation, redshifts, input_format, source_redshifts=None):
+    if source_redshifts is not None and len(redshifts) != len(source_redshifts):
+        raise ValueError(f'{realisation}: lens and source redshift counts do not match')
     if input_format == 'pickle':
         path = data_dir / f'{realisation}_results'
         with open(path, 'rb') as file:
             data = pickle.load(file)  # Only load trusted simulation products.
         if len(data) != len(redshifts):
             raise ValueError(f'{path}: wrong number of redshift entries')
-        for entry in data:
+        for i, entry in enumerate(data):
+            if source_redshifts is not None:
+                validate_result_redshifts(entry, redshifts[i], source_redshifts[i], path)
             yield entry['sampled_kappas'], entry['delta_mus']
     else:
         path = data_dir / f'{realisation}_results.csv'
         with open(path, newline='') as file:
             header = next(csv.reader(file))
-            names = ('redshift_index', 'redshift', 'sampled_kappas', 'delta_mus')
+            names = ['redshift_index', 'redshift', 'sampled_kappas', 'delta_mus']
+            if 'lens_redshift' in header:
+                if source_redshifts is None:
+                    raise ValueError(f'{path}: source checkpoints are required for new-format CSVs')
+                names.append('lens_redshift')
             columns = [header.index(key) for key in names]
-            indices, z_values, kappas, delta_mus = np.loadtxt(
-                file, delimiter=',', usecols=columns, unpack=True, ndmin=2)
+            data = dict(zip(names, np.loadtxt(file, delimiter=',', usecols=columns, unpack=True, ndmin=2)))
+            indices, kappas, delta_mus = data['redshift_index'], data['sampled_kappas'], data['delta_mus']
         if not np.array_equal(np.unique(indices), np.arange(len(redshifts))):
             raise ValueError(f'{path}: redshift indices disagree with the metadata')
         for i, z in enumerate(redshifts):
             selected = indices == i
-            if not np.all(z_values[selected] == z):
+            if source_redshifts is not None:
+                validate_csv_redshifts(header, data, selected, i, redshifts, source_redshifts, path)
+            elif not np.all(data['redshift'][selected] == z):
                 raise ValueError(f'{path}: wrong redshift at index {i}')
             yield kappas[selected], delta_mus[selected]
 
@@ -127,7 +146,8 @@ def sample_diagnostics(kappas, delta_mus, geometry):
     return result
 
 
-def run(data_dir, output_dir, input_format='csv', selected=None, slab_width=252.5):
+def run(data_dir, output_dir, input_format='csv', selected=None, slab_width=252.5,
+        z_planes_dir=default_z_planes_dir):
     selected = realisations if selected is None else selected
     if not selected or len(set(selected)) != len(selected) or any(r not in realisations for r in selected):
         raise ValueError('Select distinct realisation IDs from 00 to 24 and FID')
@@ -140,8 +160,10 @@ def run(data_dir, output_dir, input_format='csv', selected=None, slab_width=252.
         redshifts = np.array(redshift_lists[realisations.index(name)], dtype=float)
         if not redshifts.size or len(np.unique(redshifts)) != len(redshifts):
             raise ValueError(f'{name}: empty or duplicated redshift metadata')
-        geometries = [plane_geometry(z, cosmologies[name], slab_width) for z in redshifts]
-        data = load_samples(data_dir, name, redshifts, input_format)
+        sources = load_source_redshifts(z_planes_dir, name, redshifts)
+        geometries = [plane_geometry(z, cosmologies[name], slab_width, source)
+                      for z, source in zip(redshifts, sources)]
+        data = load_samples(data_dir, name, redshifts, input_format, sources)
         for i, ((kappas, delta_mus), geometry) in enumerate(zip(data, geometries)):
             diagnostics = sample_diagnostics(kappas, delta_mus, geometry)
             rows.append(dict(realisation=name, redshift_index=i, **geometry, **diagnostics))
@@ -168,6 +190,7 @@ if __name__ == '__main__':
     parser.add_argument('--input-format', choices=('csv', 'pickle'), default='csv')
     parser.add_argument('--realisations', nargs='+', choices=realisations, default=realisations)
     parser.add_argument('--slab-width', type=float, default=252.5, help='Slab thickness in Mpc/h')
+    parser.add_argument('--z-planes-dir', type=Path, default=default_z_planes_dir)
     args = parser.parse_args()
-    run(args.data_dir, args.output_dir or args.data_dir / 'endpoint_diagnostics',
-        args.input_format, args.realisations, args.slab_width)
+    run(args.data_dir, args.output_dir or args.data_dir / 'endpoint_diagnostics_source_z',
+        args.input_format, args.realisations, args.slab_width, args.z_planes_dir)

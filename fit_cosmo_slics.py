@@ -12,7 +12,10 @@ from scipy.optimize import least_squares
 from scipy.special import gammaincc
 from scipy.stats import genextreme
 
-from convert_cosmo_slics_to_csv import load_all_redshifts, realisations
+from convert_cosmo_slics_to_csv import (
+    default_z_planes_dir, load_all_redshifts, load_source_redshifts, realisations,
+    validate_csv_redshifts, validate_result_redshifts,
+)
 
 
 ################################################ Settings ################################################
@@ -31,29 +34,35 @@ def load_cosmologies(data_dir):
                 for row in reader}
 
 
-def load_distributions(data_dir, realisation, redshifts, input_format):
+def load_distributions(data_dir, realisation, lens_redshifts, input_format, source_redshifts):
+    if len(lens_redshifts) != len(source_redshifts):
+        raise ValueError(f'{realisation}: lens and source redshift counts do not match')
     path = data_dir / f'{realisation}_results'
     if input_format == 'pickle':
         with open(path, 'rb') as file:
             data = pickle.load(file)  # Only load trusted simulation results.
-        if len(data) != len(redshifts):
-            raise ValueError(f'{path}: expected {len(redshifts)} redshift entries, got {len(data)}')
-        for entry in data:
+        if len(data) != len(lens_redshifts):
+            raise ValueError(f'{path}: expected {len(lens_redshifts)} redshift entries, got {len(data)}')
+        for i, entry in enumerate(data):
+            validate_result_redshifts(entry, lens_redshifts[i], source_redshifts[i], path)
             yield entry['delta_mus']
     else:
         path = path.with_suffix('.csv')
         with open(path, newline='') as file:
             header = next(csv.reader(file))
-            columns = [header.index(key) for key in ('redshift_index', 'redshift', 'delta_mus')]
-            indices, z_values, delta_mus = np.loadtxt(file, delimiter=',', usecols=columns,
-                                                       unpack=True, ndmin=2)
-        if not np.array_equal(np.unique(indices), np.arange(len(redshifts))):
+            keys = ['redshift_index', 'redshift', 'delta_mus']
+            if 'lens_redshift' in header:
+                keys.append('lens_redshift')
+            values = np.loadtxt(file, delimiter=',', usecols=[header.index(key) for key in keys],
+                                unpack=True, ndmin=2)
+            columns = dict(zip(keys, values))
+        indices = columns['redshift_index']
+        if not np.array_equal(np.unique(indices), np.arange(len(lens_redshifts))):
             raise ValueError(f'{path}: redshift indices do not match the redshift list')
-        for index, z in enumerate(redshifts):
+        for index in range(len(lens_redshifts)):
             selected = indices == index
-            if not np.all(z_values[selected] == z):
-                raise ValueError(f'{path}: expected redshift {z} at index {index}')
-            yield delta_mus[selected]
+            validate_csv_redshifts(header, columns, selected, index, lens_redshifts, source_redshifts, path)
+            yield columns['delta_mus'][selected]
 
 
 ################################################ Distributions ###########################################
@@ -187,7 +196,7 @@ def interpolate_parameters(interpolator, points):
     return values
 
 
-def run(data_dir, output_dir, input_format, bins):
+def run(data_dir, output_dir, input_format, bins, z_planes_dir=default_z_planes_dir):
     if bins < 5:
         raise ValueError('Use at least five histogram bins')
     cosmologies = load_cosmologies(data_dir)
@@ -198,12 +207,10 @@ def run(data_dir, output_dir, input_format, bins):
     histograms = []
     for realisation, names in zip(realisations, redshift_lists):
         cosmo = cosmologies[realisation]
-        redshifts = np.array(names, dtype=float)
-        if (not redshifts.size or not np.isfinite(redshifts).all() or np.any(redshifts <= 0)
-                or np.unique(redshifts).size != redshifts.size):
-            raise ValueError(f'{realisation}: expected distinct positive finite redshifts')
+        lens_redshifts = np.array(names, dtype=float)
+        redshifts = load_source_redshifts(z_planes_dir, realisation, lens_redshifts)
         print(f'Fitting realisation {realisation}', flush=True)
-        distributions = load_distributions(data_dir, realisation, redshifts, input_format)
+        distributions = load_distributions(data_dir, realisation, lens_redshifts, input_format, redshifts)
         for index, samples in enumerate(distributions):
             z = redshifts[index]
             endpoint = empty_beam_delta_mu(z, cosmo['OM'], cosmo['w0'])
@@ -214,7 +221,8 @@ def run(data_dir, output_dir, input_format, bins):
             if fit['n_outside_levy'] or fit['levy_at_bound']:
                 print(f"{realisation}, z={z}: {fit['n_outside_levy']} outside Levy support; "
                       f"Levy fit at numerical bound: {fit['levy_at_bound']}", flush=True)
-            rows.append(dict(realisation=realisation, redshift_index=index, redshift=z, **cosmo, **fit))
+            rows.append(dict(realisation=realisation, redshift_index=index, lens_redshift=lens_redshifts[index],
+                             redshift=z, **cosmo, **fit))
             histograms.extend((realisation, index, left, right, count)
                               for left, right, count in zip(edges[:-1], edges[1:], counts))
 
@@ -236,8 +244,10 @@ def run(data_dir, output_dir, input_format, bins):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--data-dir', type=Path, default=Path('Data', 'COSMO-SLICS'))
-    parser.add_argument('--output-dir', type=Path, help='Default: magnitude_fits in the data directory')
+    parser.add_argument('--output-dir', type=Path, help='Default: magnitude_fits_source_z in the data directory')
     parser.add_argument('--input-format', choices=('csv', 'pickle'), default='csv')
     parser.add_argument('--bins', type=int, default=80, help='Number of quantile bins before adding N=0')
+    parser.add_argument('--z-planes-dir', type=Path, default=default_z_planes_dir)
     args = parser.parse_args()
-    run(args.data_dir, args.output_dir or args.data_dir / 'magnitude_fits', args.input_format, args.bins)
+    run(args.data_dir, args.output_dir or args.data_dir / 'magnitude_fits_source_z',
+        args.input_format, args.bins, args.z_planes_dir)

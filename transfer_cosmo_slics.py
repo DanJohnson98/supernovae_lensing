@@ -10,7 +10,10 @@ from pathlib import Path
 import numpy as np
 from scipy.integrate import simpson, solve_ivp
 
-from fit_cosmo_slics import load_all_redshifts, load_cosmologies, load_distributions, realisations
+from fit_cosmo_slics import (
+    default_z_planes_dir, load_all_redshifts, load_cosmologies, load_distributions,
+    load_source_redshifts, realisations,
+)
 
 
 ################################################ Settings ###############################################
@@ -249,7 +252,7 @@ def write_rows(path, rows):
         writer.writerows(rows)
 
 
-def train(data_dir, output_dir, input_format, settings):
+def train(data_dir, output_dir, input_format, settings, z_planes_dir=default_z_planes_dir):
     import camb
     import scipy
 
@@ -266,14 +269,13 @@ def train(data_dir, output_dir, input_format, settings):
     for i, group in enumerate(realisations):
         cosmo = dict(cosmologies[group], wa=0)
         cosmo['sigma8'] = cosmo['S8'] * np.sqrt(0.3 / cosmo['OM'])
-        z_values = np.asarray(redshifts[i], dtype=float)
-        if not len(z_values) or len(np.unique(z_values)) != len(z_values):
-            raise ValueError(f'{group}: empty or duplicated redshift list')
+        lens_redshifts = np.asarray(redshifts[i], dtype=float)
+        z_values = load_source_redshifts(z_planes_dir, group, lens_redshifts)
         for z in z_values:
             background(z, cosmo, settings['nz'])
         print(f'Computing theory and full shapes for {group}', flush=True)
         power = matter_power(cosmo, z_values.max(), settings['kmax'])
-        samples = load_distributions(data_dir, group, z_values, input_format)
+        samples = load_distributions(data_dir, group, lens_redshifts, input_format, z_values)
         for index, values in enumerate(samples):
             values = np.asarray(values, dtype=float)
             if (values.ndim != 1 or values.size < 20 or not np.isfinite(values).all()
@@ -282,7 +284,8 @@ def train(data_dir, output_dir, input_format, settings):
             desc = descriptors(z_values[index], cosmo, power, settings)
             q = np.quantile(values, p)
             q_mean, q_std, _ = quantile_statistics(p, q)
-            rows.append(dict(realisation=group, redshift=z_values[index], **cosmo, **desc,
+            rows.append(dict(realisation=group, redshift_index=index, lens_redshift=lens_redshifts[index],
+                             redshift=z_values[index], **cosmo, **desc,
                              n_samples=len(values), outside_endpoint=int(np.sum(values >= desc['endpoint'])),
                              sample_mean_mag=np.mean(values), sample_std_mag=np.std(values),
                              sample_mean_magnification=np.mean(10**(-0.4 * values)),
@@ -293,6 +296,7 @@ def train(data_dir, output_dir, input_format, settings):
     training = dict(p=p, quantiles=np.array(quantiles), descriptor=np.array(descriptor),
                     realisation=np.array([r['realisation'] for r in rows]),
                     redshift=np.array([r['redshift'] for r in rows]),
+                    lens_redshift=np.array([r['lens_redshift'] for r in rows]),
                     settings=json.dumps(settings), camb_version=camb.__version__,
                     scipy_version=scipy.__version__, numpy_version=np.__version__,
                     feature_names=np.array(feature_names), model_names=np.array(model_names))
@@ -309,8 +313,10 @@ if __name__ == '__main__':
     parser.add_argument('--data-dir', type=Path, default=Path('Data', 'COSMO-SLICS'))
     parser.add_argument('--output-dir', type=Path)
     parser.add_argument('--input-format', choices=('csv', 'pickle'), default='csv')
+    parser.add_argument('--z-planes-dir', type=Path, default=default_z_planes_dir)
     for key, value in default_settings.items():
         parser.add_argument('--' + key.replace('_', '-'), type=type(value), default=value)
     args = parser.parse_args()
     settings = {key: getattr(args, key) for key in default_settings}
-    train(args.data_dir, args.output_dir or args.data_dir / 'transfer_study', args.input_format, settings)
+    train(args.data_dir, args.output_dir or args.data_dir / 'transfer_study_source_z',
+          args.input_format, settings, args.z_planes_dir)
