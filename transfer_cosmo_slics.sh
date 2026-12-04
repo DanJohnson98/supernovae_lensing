@@ -13,4 +13,4 @@ source ~/lenstronomyenv/bin/activate
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 export OPENBLAS_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 
-python -u transfer_cosmo_slics.py "$@"
+python -X faulthandler -u transfer_cosmo_slics.py "$@"
