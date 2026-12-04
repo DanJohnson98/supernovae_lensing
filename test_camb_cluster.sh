@@ -9,6 +9,7 @@
 #SBATCH --partition=lupm
 
 set -e
+echo "Slurm nodes: ${SLURM_JOB_NODELIST:-not set}"
 source ~/lenstronomyenv/bin/activate
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 export OPENBLAS_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
