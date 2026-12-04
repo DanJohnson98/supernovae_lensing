@@ -15,6 +15,19 @@ export OPENBLAS_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 
 echo "Compute node: $(hostname)"
 
+echo "Repeating the earlier CAMB-only test"
+python -X faulthandler -u -c "
+import camb
+print('CAMB import OK:', camb.__version__, flush=True)
+from pathlib import Path
+from transfer_cosmo_slics import load_cosmologies, matter_power
+cosmo = load_cosmologies(Path('Data/COSMO-SLICS'))['00']
+cosmo.update(wa=0, sigma8=cosmo['S8'] * (0.3 / cosmo['OM'])**0.5)
+matter_power(cosmo, 3.11453165408, 20)
+print('Earlier CAMB-only test OK', flush=True)
+"
+
+echo "Testing the current transfer calculation"
 python -X faulthandler -u -c "
 import camb
 print('CAMB import OK:', camb.__version__, flush=True)
