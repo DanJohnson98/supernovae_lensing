@@ -7,6 +7,7 @@
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=16G
 #SBATCH --partition=lupm
+#SBATCH --exclude=c2
 
 set -e
 echo "Slurm nodes: ${SLURM_JOB_NODELIST:-not set}"
