@@ -45,6 +45,32 @@ class TransferTests(unittest.TestCase):
         bg = background(1, self.cosmo)
         expected = np.sum(bg['W']**2 * bg['dchi']) * (2**2 - (2*np.pi/505)**2) / (4*np.pi)
         np.testing.assert_allclose(result['variance_eta'] * bg['K']**2, expected, rtol=1e-7)
+        kmin, kmax = 2*np.pi/505, settings['kmax']
+        primitive = lambda k: k**2 * (np.log(k)/2 - 1/4)
+        expected_log_k = (primitive(kmax) - primitive(kmin)) / ((kmax**2 - kmin**2)/2)
+        np.testing.assert_allclose(result['k_effective'], np.exp(expected_log_k), rtol=1e-7)
+        self.assertAlmostEqual(result['slope_effective'], 0, places=12)
+        lens_weights = bg['W']**2 * bg['dchi']
+        expected_z = np.average(bg['z_lens'], weights=lens_weights)
+        expected_width = np.sqrt(np.average((bg['z_lens'] - expected_z)**2, weights=lens_weights))
+        np.testing.assert_allclose([result['z_effective'], result['z_width']],
+                                   [expected_z, expected_width], rtol=1e-12)
+
+    def test_spectral_descriptors_track_slope_not_power_amplitude(self):
+        class PowerLaw:
+            def __init__(self, amplitude):
+                self.amplitude = amplitude
+
+            def P(self, z, k, grid):
+                return self.amplitude * np.exp(-np.asarray(z))[:, None] * np.asarray(k)[None, :]**-1.5
+
+        settings = dict(default_settings, kmax=2)
+        result = descriptors(1, self.cosmo, PowerLaw(1), settings)
+        increased = descriptors(1, self.cosmo, PowerLaw(3), settings)
+        self.assertAlmostEqual(result['slope_effective'], -1.5, places=12)
+        for key in ('k_effective', 'slope_effective', 'z_effective', 'z_width', 'high_k_fraction'):
+            self.assertAlmostEqual(result[key], increased[key], places=12)
+        self.assertAlmostEqual(increased['variance_eta'] / result['variance_eta'], 3, places=12)
 
     def test_quantile_closure_monotonicity_and_out_of_range_flag(self):
         for name in model_names:

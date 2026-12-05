@@ -104,6 +104,8 @@ def descriptors(z, cosmo, power, settings):
     k = np.unique(np.r_[np.geomspace(2 * np.pi / 505, settings['kmax'], settings['nk']),
                         settings['kmax'] / 2])
     pk = power.P(bg['z_lens'], k, grid=True)
+    if not np.isfinite(pk).all() or np.any(pk <= 0):
+        raise ValueError('Need positive finite matter power for spectral descriptors')
     ell = bg['chi'][:, None] * k
     projected = k**2 * pk / (2 * np.pi)
 
@@ -117,11 +119,26 @@ def descriptors(z, cosmo, power, settings):
     var_pixel = variance(2 * settings['pixel_arcsec'], np.ones(len(k), dtype=bool))
     if not np.isfinite(var) or var <= 0:
         raise ValueError('Invalid projected matter variance')
+    # Average spectral and foreground properties using their variance contribution.
+    integrand = projected * square_window(ell, settings['pixel_arcsec'])
+    log_k = np.log(k)
+    radial = simpson(integrand, x=log_k, axis=1)
+    radial_weights = bg['dchi'] * bg['W']**2
+    contribution = radial_weights * radial
+    z_effective = np.sum(contribution * bg['z_lens']) / var
+    z_width = np.sqrt(np.sum(contribution * (bg['z_lens'] - z_effective)**2) / var)
+    k_effective = np.exp(np.sum(radial_weights * simpson(integrand * log_k, x=log_k, axis=1)) / var)
+    slope = np.gradient(np.log(pk), log_k, axis=1, edge_order=2)
+    slope_effective = np.sum(radial_weights * simpson(integrand * slope, x=log_k, axis=1)) / var
+    if not np.isfinite([z_effective, z_width, k_effective, slope_effective]).all():
+        raise ValueError('Invalid variance-weighted spectral or lens-redshift descriptors')
     return dict(DA_Mpc=bg['DA_Mpc'], K=bg['K'], endpoint=bg['endpoint'],
                 variance_eta=var / bg['K']**2,
                 variance_eta_khalf=var_half / bg['K']**2,
                 variance_eta_pixel2=var_pixel / bg['K']**2,
-                high_k_fraction=1 - var_half / var)
+                high_k_fraction=1 - var_half / var,
+                k_effective=k_effective, slope_effective=slope_effective,
+                z_effective=z_effective, z_width=z_width)
 
 
 ################################################ Full-distribution transfer #############################
