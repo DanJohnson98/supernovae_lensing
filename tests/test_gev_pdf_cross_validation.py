@@ -1,0 +1,117 @@
+import csv
+import io
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+import numpy as np
+from scipy.stats import genextreme
+
+from convert_cosmo_slics_to_csv import realisations
+from explore_gev_cosmology import growth_today
+from fit_cosmo_slics import fit_names
+
+
+class GEVPDFCrossValidationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        notebook_path = Path(__file__).resolve().parents[1] / 'transfer_study-COSMO_SLICS.ipynb'
+        notebook = json.loads(notebook_path.read_text(encoding='utf-8'))
+        cls.selected_cell = next(''.join(cell['source']) for cell in notebook['cells']
+                                 if "cosmology = '00'\ncv_minimum_redshift" in ''.join(cell['source']))
+        cls.all_cell = next(''.join(cell['source']) for cell in notebook['cells']
+                            if ''.join(cell['source']).startswith('gev_cv_models = {}'))
+        cosmologies = np.array([[0.2 + i * 0.01, 0.7 + i * 0.006, -1] for i in range(26)])
+        X = np.log(cosmologies[:, 1] / growth_today(cosmologies[:, 0], cosmologies[:, 2]))
+        rows, theory, values, redshifts, quantities, histogram = [], [], [], [], [], []
+        for i, group in enumerate(realisations):
+            A, B, m, c = 0.13 + 0.05*X[i], 0.78 + 0.1*X[i], -0.17 - 0.04*X[i], 0.004 + 0.15*X[i]
+            for index, (z, E) in enumerate(zip((0.1, 0.3, 0.6, 1, 2), (0.004, 0.03, 0.08, 0.2, 0.45))):
+                mu, sigma, xi = 0.94*E**1.03, A*E**B, m*np.log10(E) + c
+                edges = np.unique(np.r_[-np.inf, 0, genextreme.ppf(
+                    np.linspace(0.02, 0.98, 20), -xi, loc=mu, scale=sigma), np.inf])
+                counts = np.rint(1e6 * np.diff(genextreme.cdf(edges, -xi, loc=mu, scale=sigma))).astype(int)
+                rows.append(dict(realisation=group, redshift_index=index, delta_mu_empty=E,
+                                 n_samples=int(counts.sum())))
+                theory.append(dict(realisation=group, OM=cosmologies[i, 0],
+                                   S8=cosmologies[i, 1], w0=-1))
+                values.append([0, 1, 1, mu, sigma, xi])
+                redshifts.append(z)
+                quantities.append([1000, 0.001, E])
+                histogram.extend((group, index, left, right, int(count))
+                                 for left, right, count in zip(edges[:-1], edges[1:], counts))
+        cls.directory = tempfile.TemporaryDirectory()
+        cls.fit_dir = Path(cls.directory.name)
+        with (cls.fit_dir / 'histograms.csv').open('w', newline='') as file:
+            writer = csv.writer(file)
+            writer.writerow(['realisation', 'redshift_index', 'N_left', 'N_right', 'count'])
+            writer.writerows(histogram)
+        cls.namespace = dict(
+            np=np, plt=plt, csv=csv, fit_dir=cls.fit_dir, fit_names=fit_names,
+            parameter_rows=rows, matched_theory=theory, fitted_parameters=np.array(values),
+            fit_source_redshift=np.array(redshifts), cosmological_quantities=np.array(quantities),
+            plane_key=lambda row: (row['realisation'], int(row['redshift_index'])),
+            power_law_empty_beam=lambda E, A, B: A*np.asarray(E)**B,
+            positive_power_law_empty_beam=lambda E, A, log_B: A*np.asarray(E)**np.exp(log_B),
+            xi_empty_beam=lambda log_E, m, c: m*log_E + c,
+        )
+        with patch.object(plt, 'show'), redirect_stdout(io.StringIO()):
+            exec(compile(cls.selected_cell, 'selected GEV CV cell', 'exec'), cls.namespace)
+        plt.close('all')
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.directory.cleanup()
+        plt.close('all')
+
+    def test_prediction_excludes_all_held_out_parameters_and_refits_location(self):
+        ns = self.namespace
+        original = ns['fit_cv_gev_model']('00')
+        held_out = ns['cv_groups'] == '00'
+        parameters = ns['cv_parameters'].copy()
+        try:
+            ns['cv_parameters'][held_out] += np.array([1, 2, 3])
+            unchanged = ns['fit_cv_gev_model']('00')
+            np.testing.assert_array_equal(original['lines'], unchanged['lines'])
+            self.assertEqual((original['mu_A'], original['mu_B']), (unchanged['mu_A'], unchanged['mu_B']))
+            ns['cv_parameters'][~held_out, 0] *= 0.8
+            changed = ns['fit_cv_gev_model']('00')
+            self.assertAlmostEqual(changed['mu_A'], 0.8*original['mu_A'], places=6)
+        finally:
+            ns['cv_parameters'][:] = parameters
+        self.assertNotIn('00', original['training_groups'])
+        scores = ns['score_cv_cosmology']('00', original)
+        self.assertEqual(len(scores), 5)
+        self.assertTrue(scores[0]['extrapolated'])
+        self.assertLess(max(score['H'] for score in scores), 1e-4)
+
+    def test_hellinger_includes_both_tail_bins_and_rejects_invalid_scale(self):
+        score = self.namespace['cv_histogram_score']
+        probabilities = np.array([np.exp(-1), 1 - np.exp(-1)])
+        expected = np.sqrt(0.5*np.sum((np.sqrt([0.25, 0.75]) - np.sqrt(probabilities))**2))
+        self.assertAlmostEqual(score([-np.inf, 0, np.inf], [1, 3], [0, 1, 0]), expected)
+        with self.assertRaises(ValueError):
+            score([-np.inf, 0, np.inf], [1, 3], [0, 0, 0])
+        with self.assertRaises(ValueError):
+            score([-1, 0, 1], [1, 3], [0, 1, 0])
+
+    def test_all_cosmologies_and_source_planes_are_scored_once(self):
+        with patch.object(plt, 'show'), redirect_stdout(io.StringIO()):
+            exec(compile(self.all_cell, 'all GEV CV cell', 'exec'), self.namespace)
+        scores = self.namespace['gev_cv_scores']
+        self.assertEqual(len(scores), 26*5)
+        self.assertEqual(len({(score['realisation'], score['redshift_index']) for score in scores}), 26*5)
+        self.assertEqual(sum(score['extrapolated'] for score in scores), 26)
+        self.assertTrue(np.isfinite([score['H'] for score in scores]).all())
+        self.assertLess(max(score['H'] for score in scores), 1e-4)
+        plt.close('all')
+
+
+if __name__ == '__main__':
+    unittest.main()
