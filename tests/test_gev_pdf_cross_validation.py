@@ -11,7 +11,7 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import numpy as np
-from scipy.stats import genextreme
+from scipy.stats import genextreme, norm
 
 from convert_cosmo_slics_to_csv import realisations
 from explore_gev_cosmology import growth_today
@@ -24,11 +24,11 @@ class GEVPDFCrossValidationTests(unittest.TestCase):
         notebook_path = Path(__file__).resolve().parents[1] / 'transfer_study-COSMO_SLICS.ipynb'
         notebook = json.loads(notebook_path.read_text(encoding='utf-8'))
         cls.selected_cell = next(''.join(cell['source']) for cell in notebook['cells']
-                                 if "cosmology = '00'\ncv_minimum_redshift" in ''.join(cell['source']))
+                                 if 'def fit_cv_gev_model(' in ''.join(cell['source']))
         cls.all_cell = next(''.join(cell['source']) for cell in notebook['cells']
                             if ''.join(cell['source']).startswith('gev_cv_models = {}'))
         cls.two_selected_cell = next(''.join(cell['source']) for cell in notebook['cells']
-                                     if "two_cosmology = '00'" in ''.join(cell['source']))
+                                     if 'two_model = fit_cv_gev_model(' in ''.join(cell['source']))
         cls.two_all_cell = next(''.join(cell['source']) for cell in notebook['cells']
                                 if ''.join(cell['source']).startswith('two_cv_models = {}'))
         cosmologies = np.array([[0.2 + i * 0.01, 0.7 + i * 0.006, -1] for i in range(26)])
@@ -104,6 +104,46 @@ class GEVPDFCrossValidationTests(unittest.TestCase):
             score([-np.inf, 0, np.inf], [1, 3], [0, 0, 0])
         with self.assertRaises(ValueError):
             score([-1, 0, 1], [1, 3], [0, 1, 0])
+
+    def test_gaussian_score_uses_reflected_full_histogram(self):
+        score = self.namespace['cv_gaussian_score']
+        edges = np.array([-np.inf, 0, 0.1, np.inf])
+        counts = np.array([2, 3, 5])
+        endpoint, redshift = 0.05, 0.8
+        probabilities = np.diff(norm.cdf((edges - endpoint) / (0.053 * redshift)))
+        expected = np.sqrt(0.5 * np.sum((np.sqrt(counts / counts.sum()) -
+                                          np.sqrt(probabilities))**2))
+        self.assertAlmostEqual(score(edges, counts, endpoint, redshift), expected)
+        with self.assertRaises(ValueError):
+            score(edges, counts, endpoint, 0)
+
+    def test_both_pdf_grids_show_and_print_gaussian_scores(self):
+        ns = self.namespace
+        output = io.StringIO()
+        with patch.object(plt, 'show'), redirect_stdout(output):
+            exec(compile(self.selected_cell, 'selected GEV CV cell', 'exec'), ns)
+        for result, ax in zip(ns['cv_selected_scores'], ns['axes'].flat):
+            line = next(line for line in ax.lines if line.get_label().startswith('Gaussian: H='))
+            np.testing.assert_allclose(line.get_ydata(), norm.pdf(
+                line.get_xdata(), scale=0.053 * result['redshift']))
+            score = ns['cv_gaussian_score'](result['edges'], result['counts'], result['E'], result['redshift'])
+            self.assertEqual(line.get_label(), f'Gaussian: H={score:.3f}')
+            self.assertIn(f"Source z={result['redshift']:.4g}: Gaussian H={score:.4f}", output.getvalue())
+        plt.close('all')
+
+        output = io.StringIO()
+        with patch('explore_gev_cosmology.linear_sigma1',
+                   side_effect=lambda om, h, w0, sigma8: 2.5 * np.exp(0.3 * (om - 0.33)**2 + 0.1 * om)), \
+                patch.object(plt, 'show'), redirect_stdout(output):
+            exec(compile(self.two_selected_cell, 'two-predictor selected cell', 'exec'), ns)
+        for result, ax in zip(ns['two_selected_scores'], ns['axes'].flat):
+            line = next(line for line in ax.lines if line.get_label().startswith('Gaussian: H='))
+            np.testing.assert_allclose(line.get_ydata(), norm.pdf(
+                line.get_xdata(), scale=0.053 * result['redshift']))
+            score = ns['cv_gaussian_score'](result['edges'], result['counts'], result['E'], result['redshift'])
+            self.assertEqual(line.get_label(), f'Gaussian: H={score:.3f}')
+            self.assertIn(f"Source z={result['redshift']:.4g}: Gaussian H={score:.4f}", output.getvalue())
+        plt.close('all')
 
     def test_all_cosmologies_and_source_planes_are_scored_once(self):
         with patch.object(plt, 'show'), redirect_stdout(io.StringIO()):
