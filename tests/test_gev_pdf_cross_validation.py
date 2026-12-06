@@ -27,6 +27,10 @@ class GEVPDFCrossValidationTests(unittest.TestCase):
                                  if "cosmology = '00'\ncv_minimum_redshift" in ''.join(cell['source']))
         cls.all_cell = next(''.join(cell['source']) for cell in notebook['cells']
                             if ''.join(cell['source']).startswith('gev_cv_models = {}'))
+        cls.two_selected_cell = next(''.join(cell['source']) for cell in notebook['cells']
+                                     if "two_cosmology = '00'" in ''.join(cell['source']))
+        cls.two_all_cell = next(''.join(cell['source']) for cell in notebook['cells']
+                                if ''.join(cell['source']).startswith('two_cv_models = {}'))
         cosmologies = np.array([[0.2 + i * 0.01, 0.7 + i * 0.006, -1] for i in range(26)])
         X = np.log(cosmologies[:, 1] / growth_today(cosmologies[:, 0], cosmologies[:, 2]))
         rows, theory, values, redshifts, quantities, histogram = [], [], [], [], [], []
@@ -40,7 +44,7 @@ class GEVPDFCrossValidationTests(unittest.TestCase):
                 rows.append(dict(realisation=group, redshift_index=index, delta_mu_empty=E,
                                  n_samples=int(counts.sum())))
                 theory.append(dict(realisation=group, OM=cosmologies[i, 0],
-                                   S8=cosmologies[i, 1], w0=-1))
+                                   S8=cosmologies[i, 1], w0=-1, h=0.7, sigma8=0.8))
                 values.append([0, 1, 1, mu, sigma, xi])
                 redshifts.append(z)
                 quantities.append([1000, 0.001, E])
@@ -111,6 +115,47 @@ class GEVPDFCrossValidationTests(unittest.TestCase):
         self.assertTrue(np.isfinite([score['H'] for score in scores]).all())
         self.assertLess(max(score['H'] for score in scores), 1e-4)
         plt.close('all')
+
+    def test_two_predictors_refit_each_fold_and_score_all_planes(self):
+        ns = self.namespace
+        original = ns['cv_parameters'].copy()
+
+        def sigma1(om, h, w0, sigma8):
+            return 2.5 * np.exp(0.3 * (om - 0.33)**2 + 0.1 * om)
+
+        try:
+            for i, group in enumerate(realisations):
+                feature = np.array([np.log(sigma1(0.2 + i * 0.01, 0.7, -1, 0.8) / 2.5),
+                                    np.log(ns['cv_growth'][i] / 0.78)])
+                A, B, m, c = np.array([0.13, 0.78, -0.17, 0.004]) + feature @ np.array(
+                    [[0.08, 0.1, -0.04, 0.1], [0.03, -0.06, 0.02, 0.05]])
+                selected = ns['cv_groups'] == group
+                E = ns['cv_E'][selected]
+                ns['cv_parameters'][selected, 1] = A * E**B
+                ns['cv_parameters'][selected, 2] = m * np.log10(E) + c
+            with patch('explore_gev_cosmology.linear_sigma1', side_effect=sigma1), \
+                    patch.object(plt, 'show'), redirect_stdout(io.StringIO()):
+                exec(compile(self.two_selected_cell, 'two-predictor selected cell', 'exec'), ns)
+                exec(compile(self.two_all_cell, 'two-predictor all cell', 'exec'), ns)
+            self.assertEqual(len(ns['two_cv_scores']), 26 * 5)
+            self.assertEqual(len({(r['realisation'], r['redshift_index'])
+                                  for r in ns['two_cv_scores']}), 26 * 5)
+            self.assertTrue(np.isfinite([r['H'] for r in ns['two_cv_scores']]).all())
+            for result in ns['two_cv_scores']:
+                index = np.flatnonzero((ns['cv_groups'] == result['realisation']) &
+                                       (ns['fit_source_redshift'] == result['redshift']))[0]
+                np.testing.assert_allclose(result['parameters'], ns['cv_parameters'][index], rtol=1e-5, atol=1e-7)
+            model = ns['two_cv_models']['00']
+            ns['cv_parameters'][ns['cv_groups'] == '00'] += [1, 2, 3]
+            unchanged = ns['fit_cv_gev_model']('00', ns['two_predictors'])
+            np.testing.assert_array_equal(model['lines'], unchanged['lines'])
+            self.assertEqual((model['mu_A'], model['mu_B']), (unchanged['mu_A'], unchanged['mu_B']))
+            collinear = {group: np.array([1.0, 1.0]) for group in realisations}
+            with self.assertRaisesRegex(ValueError, 'span the linear fit'):
+                ns['fit_cv_gev_model']('00', collinear)
+        finally:
+            ns['cv_parameters'][:] = original
+            plt.close('all')
 
 
 if __name__ == '__main__':
