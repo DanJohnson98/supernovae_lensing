@@ -94,11 +94,11 @@ def explore(path, figure_path):
         pairs = [(np.corrcoef(x, t)[0, 1], spearmanr(x, t).statistic) for t in y.T]
         print(f'{label:15s}', ' '.join(f'{r:+.2f}/{rho:+.2f}' for r, rho in pairs))
 
-    # Center at fixed reference values, not statistics of the held-out cosmologies.
+    # Multi-predictor reference values are fixed, not statistics of the held-out cosmologies.
     models = {label: x for label, x in proxies.items()}
     models.update({
         'S8,w': np.column_stack((S8 - .8, w + 1)),
-        'log(S8/g)': np.log((S8 / .8) / (g / .78)),
+        'log(S8/g)': np.log(S8 / g),
         'small scale + growth': np.column_stack((np.log(s1 / 2.5), np.log(g / .78))),
         'S8/g,log density': np.column_stack((S8 / g, np.log(om * h**2 / .147))),
         'four inputs': np.column_stack((np.log(S8 / .8), np.log(om / .3),
