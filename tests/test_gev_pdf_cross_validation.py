@@ -31,12 +31,20 @@ class GEVPDFCrossValidationTests(unittest.TestCase):
                                      if 'two_model = fit_cv_gev_model(' in ''.join(cell['source']))
         cls.two_all_cell = next(''.join(cell['source']) for cell in notebook['cells']
                                 if ''.join(cell['source']).startswith('two_cv_models = {}'))
+        cls.fit_cells = [next(''.join(cell['source']) for cell in notebook['cells'] if marker in ''.join(cell['source']))
+                         for marker in ('def positive_power_law_empty_beam(', 'def linear_mu_empty_beam(',
+                                        'sigma_eb_fits = {}', 'xi_eb_fits = {}')]
+        cls.export_cell = next(''.join(cell['source']) for cell in notebook['cells']
+                               if 'def export_fit_columns(' in ''.join(cell['source']))
+        cls.pivot_setup = next(''.join(cell['source']).split('def curve_errors', 1)[0]
+                               for cell in notebook['cells'] if 'pivot_E = np.sqrt(' in ''.join(cell['source']))
         cosmologies = np.array([[0.2 + i * 0.01, 0.7 + i * 0.006, -1] for i in range(26)])
         X = np.log(cosmologies[:, 1] / growth_today(cosmologies[:, 0], cosmologies[:, 2]))
         rows, theory, values, redshifts, quantities, histogram = [], [], [], [], [], []
         for i, group in enumerate(realisations):
             A, B, m, c = 0.13 + 0.05*X[i], 0.78 + 0.1*X[i], -0.17 - 0.04*X[i], 0.004 + 0.15*X[i]
-            for index, (z, E) in enumerate(zip((0.1, 0.3, 0.6, 1, 2), (0.004, 0.03, 0.08, 0.2, 0.45))):
+            for index, (z, E) in enumerate(zip((0.1, 0.3, 0.6, 1, 1.5, 2),
+                                                (0.004, 0.03, 0.08, 0.2, 0.32, 0.45))):
                 mu, sigma, xi = 0.94*E**1.03, A*E**B, m*np.log10(E) + c
                 edges = np.unique(np.r_[-np.inf, 0, genextreme.ppf(
                     np.linspace(0.02, 0.98, 20), -xi, loc=mu, scale=sigma), np.inf])
@@ -60,6 +68,7 @@ class GEVPDFCrossValidationTests(unittest.TestCase):
             np=np, plt=plt, csv=csv, fit_dir=cls.fit_dir, fit_names=fit_names,
             parameter_rows=rows, matched_theory=theory, fitted_parameters=np.array(values),
             fit_source_redshift=np.array(redshifts), cosmological_quantities=np.array(quantities),
+            maximum_redshift=1.5, output_dir=cls.fit_dir,
             plane_key=lambda row: (row['realisation'], int(row['redshift_index'])),
             power_law_empty_beam=lambda E, A, B: A*np.asarray(E)**B,
             positive_power_law_empty_beam=lambda E, A, log_B: A*np.asarray(E)**np.exp(log_B),
@@ -91,9 +100,53 @@ class GEVPDFCrossValidationTests(unittest.TestCase):
             ns['cv_parameters'][:] = parameters
         self.assertNotIn('00', original['training_groups'])
         scores = ns['score_cv_cosmology']('00', original)
-        self.assertEqual(len(scores), 5)
-        self.assertTrue(scores[0]['extrapolated'])
+        self.assertEqual(len(scores), 6)
+        self.assertFalse(scores[-2]['extrapolated'])
+        self.assertTrue(scores[-1]['extrapolated'])
         self.assertLess(max(score['H'] for score in scores), 1e-4)
+
+    def test_redshift_cut_applies_to_fits_and_export(self):
+        ns = self.namespace
+        with patch.object(plt, 'show'), redirect_stdout(io.StringIO()):
+            for cell in self.fit_cells:
+                exec(compile(cell, 'GEV parameter fits', 'exec'), ns)
+                plt.close('all')
+            exec(compile(self.export_cell, 'GEV fit export', 'exec'), ns)
+        selected = ns['fit_source_redshift'] <= 1.5
+        for key in ('mu_eb_selected', 'sigma_eb_selected', 'xi_eb_selected'):
+            np.testing.assert_array_equal(ns[key], selected)
+        self.assertEqual(ns['mu_eb_fit']['n_points'], 26 * 5)
+        with (self.fit_dir / 'gev_empty_beam_fit_coefficients.csv').open(newline='') as file:
+            exported = list(csv.DictReader(file))
+        for row in exported:
+            for prefix in ('mu_global', 'sigma', 'xi'):
+                self.assertEqual(float(row[f'{prefix}_maximum_redshift']), 1.5)
+                self.assertEqual(float(row[f'{prefix}_z_max']), 1.5)
+        model = ns['fit_cv_gev_model']('00')
+        self.assertEqual(model['n_training_planes'], 25 * 5)
+        saved = ns['cv_parameters'].copy()
+        try:
+            ns['cv_parameters'][ns['fit_source_redshift'] > 1.5] += [1, 2, 3]
+            unchanged = ns['fit_cv_gev_model']('00')
+            np.testing.assert_array_equal(model['lines'], unchanged['lines'])
+            self.assertEqual((model['mu_A'], model['mu_B']), (unchanged['mu_A'], unchanged['mu_B']))
+            ns['cv_parameters'][ns['fit_source_redshift'] == 1.5, 0] *= 0.8
+            included = ns['fit_cv_gev_model']('00')
+            self.assertNotEqual(model['mu_A'], included['mu_A'])
+        finally:
+            ns['cv_parameters'][:] = saved
+
+    def test_pivot_uses_common_range_after_redshift_cut(self):
+        bounds = {
+            'sigma_E_min_mag': [0.01, 0.02], 'xi_E_min_mag': [0.015, 0.01],
+            'sigma_E_max_mag': [0.13, 0.18], 'xi_E_max_mag': [0.12, 0.16],
+        }
+        ns = dict(np=np, coefficient_column=lambda key: np.array(bounds[key]))
+        exec(compile(self.pivot_setup, 'pivot setup', 'exec'), ns)
+        self.assertAlmostEqual(ns['pivot_E'], np.sqrt(0.02 * 0.12))
+        bounds['xi_E_min_mag'] = [0.2, 0.2]
+        with self.assertRaisesRegex(ValueError, 'No common fitted E range'):
+            exec(compile(self.pivot_setup, 'pivot setup', 'exec'), ns)
 
     def test_hellinger_includes_both_tail_bins_and_rejects_invalid_scale(self):
         score = self.namespace['cv_histogram_score']
@@ -149,8 +202,8 @@ class GEVPDFCrossValidationTests(unittest.TestCase):
         with patch.object(plt, 'show'), redirect_stdout(io.StringIO()):
             exec(compile(self.all_cell, 'all GEV CV cell', 'exec'), self.namespace)
         scores = self.namespace['gev_cv_scores']
-        self.assertEqual(len(scores), 26*5)
-        self.assertEqual(len({(score['realisation'], score['redshift_index']) for score in scores}), 26*5)
+        self.assertEqual(len(scores), 26*6)
+        self.assertEqual(len({(score['realisation'], score['redshift_index']) for score in scores}), 26*6)
         self.assertEqual(sum(score['extrapolated'] for score in scores), 26)
         self.assertTrue(np.isfinite([score['H'] for score in scores]).all())
         self.assertLess(max(score['H'] for score in scores), 1e-4)
@@ -177,9 +230,9 @@ class GEVPDFCrossValidationTests(unittest.TestCase):
                     patch.object(plt, 'show'), redirect_stdout(io.StringIO()):
                 exec(compile(self.two_selected_cell, 'two-predictor selected cell', 'exec'), ns)
                 exec(compile(self.two_all_cell, 'two-predictor all cell', 'exec'), ns)
-            self.assertEqual(len(ns['two_cv_scores']), 26 * 5)
+            self.assertEqual(len(ns['two_cv_scores']), 26 * 6)
             self.assertEqual(len({(r['realisation'], r['redshift_index'])
-                                  for r in ns['two_cv_scores']}), 26 * 5)
+                                  for r in ns['two_cv_scores']}), 26 * 6)
             self.assertTrue(np.isfinite([r['H'] for r in ns['two_cv_scores']]).all())
             for result in ns['two_cv_scores']:
                 index = np.flatnonzero((ns['cv_groups'] == result['realisation']) &
