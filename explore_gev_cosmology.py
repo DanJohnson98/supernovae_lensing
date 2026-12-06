@@ -11,63 +11,8 @@ from pathlib import Path
 import camb
 import matplotlib.pyplot as plt
 import numpy as np
-from scipy.integrate import quad, solve_ivp
-from scipy.optimize import brentq, curve_fit
+from scipy.integrate import solve_ivp
 from scipy.stats import spearmanr
-
-from fit_cosmo_slics import empty_beam_delta_mu
-
-omega_b = 0.0473
-slab_depth = 252.5  # Mpc/h; source planes sit at the far edges of half-box slabs
-
-
-def comoving_distance(z, om, w):
-    """Flat wCDM comoving distance in Mpc/h."""
-    return 2997.92458 * quad(lambda x: (om * (1 + x)**3 + (1 - om) * (1 + x)**(3 * (1 + w)))**-0.5,
-                             0, z, epsabs=0, epsrel=1e-10)[0]
-
-
-def load_parameter_table(path):
-    with Path(path).open(newline='', encoding='utf-8-sig') as file:
-        return {row['ID'].strip().zfill(2): {k.strip(): float(v) for k, v in row.items() if k.strip() != 'ID'}
-                for row in csv.DictReader(file, delimiter=';')}
-
-
-def correct_omega_m(rows, parameter_path, tolerance=1e-3):
-    """Fix rows whose OM disagrees with OC + Omega_b in the parameter table.
-
-    Without per-plane fits, the fitted sigma(E) and xi(E) curves are evaluated at the
-    original E of each source plane and refitted against E recomputed with the corrected OM.
-    Source planes are rebuilt from the slab geometry in the corrected cosmology.
-    """
-    table = load_parameter_table(parameter_path)
-    corrected = []
-    for row in rows:
-        group = row['realisation']
-        om_old, w = float(row['OM']), float(row['w0'])
-        om = table[group]['OC'] + omega_b
-        if abs(om - om_old) < tolerance:
-            continue
-        first = comoving_distance(float(row['sigma_z_min']), om, w) / slab_depth
-        if abs(first - round(first)) > 0.01:
-            raise ValueError(f'{group}: source planes do not lie on slab edges for OM={om:.4f}')
-        slabs = round(first) + np.arange(int(float(row['sigma_n_points'])))
-        z = np.array([brentq(lambda zz: comoving_distance(zz, om, w) - k * slab_depth, 1e-3, 20)
-                      for k in slabs])
-        if not np.isclose(z[-1], float(row['sigma_z_max']), rtol=2e-3):
-            raise ValueError(f'{group}: rebuilt source planes do not reach z={row["sigma_z_max"]}')
-        E_old = np.array([empty_beam_delta_mu(zz, om_old, w) for zz in z])
-        E_new = np.array([empty_beam_delta_mu(zz, om, w) for zz in z])
-        A, B, m, c = (float(row[k]) for k in ('sigma_A', 'sigma_B', 'xi_m', 'xi_c'))
-        (A, B), _ = curve_fit(lambda x, a, b: a * x**b, E_new, A * E_old**B, p0=(A, B))
-        m, c = np.polyfit(np.log10(E_new), m * np.log10(E_old) + c, 1)
-        S8 = float(row['S8'])
-        row.update(OM=om, sigma8=S8 * np.sqrt(0.3 / om), Omega_Lambda=1 - om, Omega_c=om - omega_b,
-                   sigma_A=A, sigma_B=B, xi_m=m, xi_c=c,
-                   sigma_E_min_mag=E_new.min(), sigma_E_max_mag=E_new.max(),
-                   xi_E_min_mag=E_new.min(), xi_E_max_mag=E_new.max())
-        corrected.append(f'{group}: OM {om_old:.4f} -> {om:.4f}')
-    return corrected
 
 
 def growth_today(om, w):
@@ -114,18 +59,16 @@ def regress(x, y):
     return coefficients, predictions
 
 
-def load_coefficients(path, parameter_path=None):
+def load_coefficients(path):
     with Path(path).open(newline='', encoding='utf-8-sig') as file:
         rows = list(csv.DictReader(file))
     if sorted(r['realisation'] for r in rows) != [f'{i:02d}' for i in range(25)] + ['FID']:
         raise ValueError('Expected exactly one row each for 00-24 and FID')
-    corrected = correct_omega_m(rows, parameter_path) if parameter_path else []
-    return rows, corrected
+    return rows
 
 
-def explore(path, figure_path, parameter_path=None):
-    rows, corrected = load_coefficients(path, parameter_path)
-    print('Corrected:', corrected or 'none')
+def explore(path, figure_path):
+    rows = load_coefficients(path)
     ids = np.array([r['realisation'] for r in rows])
 
     def values(key):
@@ -208,8 +151,6 @@ def explore(path, figure_path, parameter_path=None):
             ax.scatter(x, ordinate, c=w, cmap='viridis')
             fid = ids == 'FID'
             ax.scatter(x[fid], ordinate[fid], marker='*', s=140, facecolors='none', edgecolors='black')
-            i22 = np.flatnonzero(ids == '22')[0]
-            ax.annotate('22', (x[i22], ordinate[i22]), xytext=(3, -9), textcoords='offset points')
             if observed:
                 limits = [min(x.min(), ordinate.min()), max(x.max(), ordinate.max())]
                 ax.plot(limits, limits, 'k--', linewidth=1)
@@ -224,6 +165,5 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('csv', nargs='?', type=Path, default=Path('gev_empty_beam_fit_coefficients.csv'))
     parser.add_argument('--figure', type=Path, default=Path('Figures', 'gev_coefficient_cosmology.png'))
-    parser.add_argument('--parameters', type=Path, help='COSMO-SLICS_parameters.csv used to correct OM typos')
     args = parser.parse_args()
-    explore(args.csv, args.figure, args.parameters)
+    explore(args.csv, args.figure)
