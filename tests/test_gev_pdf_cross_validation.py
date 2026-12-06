@@ -38,6 +38,8 @@ class GEVPDFCrossValidationTests(unittest.TestCase):
                                if 'def export_fit_columns(' in ''.join(cell['source']))
         cls.pivot_setup = next(''.join(cell['source']).split('def curve_errors', 1)[0]
                                for cell in notebook['cells'] if 'pivot_E = np.sqrt(' in ''.join(cell['source']))
+        cls.xi_variance_cell = next(''.join(cell['source']) for cell in notebook['cells']
+                                    if 'xi_variance_groups = ' in ''.join(cell['source']))
         cosmologies = np.array([[0.2 + i * 0.01, 0.7 + i * 0.006, -1] for i in range(26)])
         X = np.log(cosmologies[:, 1] / growth_today(cosmologies[:, 0], cosmologies[:, 2]))
         rows, theory, values, redshifts, quantities, histogram = [], [], [], [], [], []
@@ -52,7 +54,8 @@ class GEVPDFCrossValidationTests(unittest.TestCase):
                 rows.append(dict(realisation=group, redshift_index=index, delta_mu_empty=E,
                                  n_samples=int(counts.sum())))
                 theory.append(dict(realisation=group, OM=cosmologies[i, 0],
-                                   S8=cosmologies[i, 1], w0=-1, h=0.7, sigma8=0.8))
+                                   S8=cosmologies[i, 1], w0=-1, h=0.7, sigma8=0.8,
+                                   variance_eta=0.02 + 0.001*i + 0.03*z))
                 values.append([0, 1, 1, mu, sigma, xi])
                 redshifts.append(z)
                 quantities.append([1000, 0.001, E])
@@ -147,6 +150,21 @@ class GEVPDFCrossValidationTests(unittest.TestCase):
         bounds['xi_E_min_mag'] = [0.2, 0.2]
         with self.assertRaisesRegex(ValueError, 'No common fitted E range'):
             exec(compile(self.pivot_setup, 'pivot setup', 'exec'), ns)
+
+    def test_xi_reduced_variance_grid_uses_matched_planes_and_redshift_cut(self):
+        ns = self.namespace
+        with patch.object(plt, 'show'):
+            exec(compile(self.xi_variance_cell, 'xi reduced variance plot', 'exec'), ns)
+        for group, ax in zip(realisations, ns['axes'].flat):
+            selected = ((ns['cv_groups'] == group) & (ns['fit_source_redshift'] >= 0.1)
+                        & (ns['fit_source_redshift'] <= 1.5))
+            expected_x = [float(row['variance_eta']) for row, keep in zip(ns['matched_theory'], selected) if keep]
+            expected_y = ns['fitted_parameters'][selected, fit_names.index('gev_xi')]
+            np.testing.assert_allclose(ax.collections[0].get_offsets(), np.column_stack((expected_x, expected_y)))
+            np.testing.assert_allclose(ax.collections[0].get_array(), ns['fit_source_redshift'][selected])
+            self.assertEqual((ax.get_xscale(), ax.get_yscale()), ('linear', 'linear'))
+            self.assertFalse(ax.lines)
+        plt.close('all')
 
     def test_hellinger_includes_both_tail_bins_and_rejects_invalid_scale(self):
         score = self.namespace['cv_histogram_score']
