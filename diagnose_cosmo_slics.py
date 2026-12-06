@@ -1,4 +1,4 @@
-"""Audit COSMO-SLICS filename redshifts and continuous/discrete empty-beam bounds.
+"""Audit continuous and discrete empty-beam bounds at COSMO-SLICS source redshifts.
 
 This diagnostic never relabels, rescales or clips the simulation samples.
 """
@@ -23,16 +23,14 @@ from fit_cosmo_slics import empty_beam_delta_mu, load_cosmologies
 
 ################################################ Plane geometry #########################################
 
-def plane_geometry(z_label, cosmo, slab_width=252.5, source_redshift=None):
-    """Test rounded labels against slab centres/backs; source planes remain hypotheses.
-
-    Distances and slab_width are in Mpc/h. A filename can contain the lens
-    redshift even when its kappa map integrates to the corresponding slab back.
-    """
+def plane_geometry(z_label, cosmo, source_redshift, slab_width=252.5):
+    """Calculate candidate slab bounds using the checkpoint source redshift."""
     if not np.isfinite(z_label) or not 0 < z_label <= 4:
         raise ValueError('Expected a positive filename redshift no larger than four')
     if not np.isfinite(slab_width) or slab_width <= 0:
         raise ValueError('Expected a positive finite slab width')
+    if not np.isfinite(source_redshift) or source_redshift <= z_label:
+        raise ValueError('Expected source redshift behind the lens label')
     model = FlatwCDM(H0=100*cosmo['h'], Om0=cosmo['OM'], w0=cosmo['w0'], Tcmb0=0)
 
     def distance(z):
@@ -42,24 +40,8 @@ def plane_geometry(z_label, cosmo, slab_width=252.5, source_redshift=None):
         return brentq(lambda z: distance(z)-chi, 0, 20, xtol=1e-12)
 
     chi_label = distance(z_label)
-    lens_n = max(1, int(np.rint(chi_label / slab_width + 0.5)))
-    source_n = max(1, int(np.rint(chi_label / slab_width)))
-    lens_residual = chi_label - (lens_n-0.5)*slab_width
-    source_residual = chi_label - source_n*slab_width
-    # Upstream filenames are rounded to three decimal places.
-    tolerance = max(distance(z_label+0.00051)-chi_label,
-                    chi_label-distance(max(0, z_label-0.00051))) + 0.1
-    lens_match = abs(lens_residual) <= tolerance
-    source_match = abs(source_residual) <= tolerance
-    kind = 'lens' if lens_match else ('source' if source_match else 'neither')
-    n = source_n if kind == 'source' else lens_n
-    chi_s = n * slab_width
-    z_source = redshift(chi_s)
-    if source_redshift is not None:
-        if not np.isfinite(source_redshift) or source_redshift <= z_label:
-            raise ValueError('Expected source redshift behind the lens label')
-        chi_s = distance(source_redshift)
-    actual_source = z_source if source_redshift is None else source_redshift
+    n = max(1, int(np.rint(chi_label / slab_width + 0.5)))
+    chi_s = distance(source_redshift)
     centres = (np.arange(n)+0.5)*slab_width
     z_lens = np.array([redshift(chi) for chi in centres])
     prefactor = 1.5 * cosmo['OM'] / (299792.458/100)**2
@@ -72,24 +54,20 @@ def plane_geometry(z_label, cosmo, slab_width=252.5, source_redshift=None):
     edge_weights = prefactor * (1+z_boundary) * boundaries * (1-boundaries/chi_s) * slab_width
     K_midpoint = weights.sum()
     K_simpson = np.sum((edge_weights[:-1]+4*weights+edge_weights[1:])/6)
-    e_label = empty_beam_delta_mu(z_label, cosmo['OM'], cosmo['w0'])
-    e_source = empty_beam_delta_mu(actual_source, cosmo['OM'], cosmo['w0'])
-    K_label, K_source = np.expm1(np.log(10)/5*np.array([e_label, e_source]))
-    return dict(label_kind=kind, redshift_label=z_label, chi_label_Mpch=chi_label,
-                lens_grid_residual_Mpch=lens_residual, source_grid_residual_Mpch=source_residual,
-                candidate_n_slabs=n, candidate_source_redshift=z_source,
-                source_redshift=actual_source,
-                K_label=K_label, K_source=K_source, K_midpoint=K_midpoint, K_simpson=K_simpson,
+    e_source = empty_beam_delta_mu(source_redshift, cosmo['OM'], cosmo['w0'])
+    K_source = np.expm1(np.log(10)/5*e_source)
+    return dict(redshift_label=z_label, candidate_n_slabs=n, source_redshift=source_redshift,
+                K_source=K_source, K_midpoint=K_midpoint, K_simpson=K_simpson,
                 midpoint_over_source=K_midpoint/K_source,
-                endpoint_label=e_label, endpoint_source=e_source,
+                endpoint_source=e_source,
                 endpoint_midpoint=5*np.log1p(K_midpoint)/np.log(10),
                 endpoint_simpson=5*np.log1p(K_simpson)/np.log(10))
 
 
 ################################################ Sample audits ##########################################
 
-def load_samples(data_dir, realisation, redshifts, input_format, source_redshifts=None):
-    if source_redshifts is not None and len(redshifts) != len(source_redshifts):
+def load_samples(data_dir, realisation, redshifts, input_format, source_redshifts):
+    if len(redshifts) != len(source_redshifts):
         raise ValueError(f'{realisation}: lens and source redshift counts do not match')
     if input_format == 'pickle':
         path = data_dir / f'{realisation}_results'
@@ -98,8 +76,7 @@ def load_samples(data_dir, realisation, redshifts, input_format, source_redshift
         if len(data) != len(redshifts):
             raise ValueError(f'{path}: wrong number of redshift entries')
         for i, entry in enumerate(data):
-            if source_redshifts is not None:
-                validate_result_redshifts(entry, redshifts[i], source_redshifts[i], path)
+            validate_result_redshifts(entry, redshifts[i], source_redshifts[i], path)
             yield entry['sampled_kappas'], entry['delta_mus']
     else:
         path = data_dir / f'{realisation}_results.csv'
@@ -107,20 +84,15 @@ def load_samples(data_dir, realisation, redshifts, input_format, source_redshift
             header = next(csv.reader(file))
             names = ['redshift_index', 'redshift', 'sampled_kappas', 'delta_mus']
             if 'lens_redshift' in header:
-                if source_redshifts is None:
-                    raise ValueError(f'{path}: source checkpoints are required for new-format CSVs')
                 names.append('lens_redshift')
             columns = [header.index(key) for key in names]
             data = dict(zip(names, np.loadtxt(file, delimiter=',', usecols=columns, unpack=True, ndmin=2)))
             indices, kappas, delta_mus = data['redshift_index'], data['sampled_kappas'], data['delta_mus']
         if not np.array_equal(np.unique(indices), np.arange(len(redshifts))):
             raise ValueError(f'{path}: redshift indices disagree with the metadata')
-        for i, z in enumerate(redshifts):
+        for i in range(len(redshifts)):
             selected = indices == i
-            if source_redshifts is not None:
-                validate_csv_redshifts(header, data, selected, i, redshifts, source_redshifts, path)
-            elif not np.all(data['redshift'][selected] == z):
-                raise ValueError(f'{path}: wrong redshift at index {i}')
+            validate_csv_redshifts(header, data, selected, i, redshifts, source_redshifts, path)
             yield kappas[selected], delta_mus[selected]
 
 
@@ -135,9 +107,8 @@ def sample_diagnostics(kappas, delta_mus, geometry):
                   kappa_std=kappas.std(), kappa_q001=np.quantile(kappas, 0.001),
                   kappa_q01=np.quantile(kappas, 0.01), kappa_median=np.median(kappas),
                   n_kappa_ge_one=int(np.sum(kappas >= 1)),
-                  max_abs_dmu_residual=np.max(np.abs(delta_mus-expected)),
-                  n_dmu_at_or_above_label=int(np.sum(delta_mus >= geometry['endpoint_label'])))
-    for name in ('label', 'source', 'midpoint', 'simpson'):
+                  max_abs_dmu_residual=np.max(np.abs(delta_mus-expected)))
+    for name in ('source', 'midpoint', 'simpson'):
         K = geometry['K_'+name]
         result['n_kappa_below_'+name] = int(np.sum(kappas < -K))
     # A sensitivity check for the sampler's map *= 64.0, not a proposed correction.
@@ -161,18 +132,16 @@ def run(data_dir, output_dir, input_format='csv', selected=None, slab_width=252.
         if not redshifts.size or len(np.unique(redshifts)) != len(redshifts):
             raise ValueError(f'{name}: empty or duplicated redshift metadata')
         sources = load_source_redshifts(z_planes_dir, name, redshifts)
-        geometries = [plane_geometry(z, cosmologies[name], slab_width, source)
+        geometries = [plane_geometry(z, cosmologies[name], source, slab_width)
                       for z, source in zip(redshifts, sources)]
         data = load_samples(data_dir, name, redshifts, input_format, sources)
         for i, ((kappas, delta_mus), geometry) in enumerate(zip(data, geometries)):
             diagnostics = sample_diagnostics(kappas, delta_mus, geometry)
             rows.append(dict(realisation=name, redshift_index=i, **geometry, **diagnostics))
-            if geometry['label_kind'] == 'neither' or diagnostics['max_abs_dmu_residual'] > 5e-6:
-                print(f"WARNING: {name}, label z={redshifts[i]}: grid={geometry['label_kind']}, "
+            if diagnostics['max_abs_dmu_residual'] > 5e-6:
+                print(f"WARNING: {name}, source z={sources[i]}: "
                       f"max magnitude inconsistency={diagnostics['max_abs_dmu_residual']:.3g}")
-        print(f'Audited {name}: {len(redshifts)} maps; '
-              f"{sum(g['label_kind']=='lens' for g in geometries)} lens-grid labels, "
-              f"{sum(g['label_kind']=='source' for g in geometries)} source-grid labels", flush=True)
+        print(f'Audited {name}: {len(redshifts)} maps', flush=True)
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / 'empty_beam_audit.csv'
     with open(path, 'w', newline='') as file:
