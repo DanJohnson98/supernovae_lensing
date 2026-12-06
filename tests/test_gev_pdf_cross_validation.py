@@ -40,6 +40,12 @@ class GEVPDFCrossValidationTests(unittest.TestCase):
                                for cell in notebook['cells'] if 'pivot_E = np.sqrt(' in ''.join(cell['source']))
         cls.xi_variance_cell = next(''.join(cell['source']) for cell in notebook['cells']
                                     if 'xi_variance_groups = ' in ''.join(cell['source']))
+        cls.variance_fit_cell = next(''.join(cell['source']) for cell in notebook['cells']
+                                     if 'def xi_variance_power(' in ''.join(cell['source']))
+        cls.variance_cosmology_cell = next(''.join(cell['source']) for cell in notebook['cells']
+                                           if 'variance_coefficient_labels = ' in ''.join(cell['source']))
+        cls.variance_cv_cell = next(''.join(cell['source']) for cell in notebook['cells']
+                                    if 'def fit_variance_cv_coefficients(' in ''.join(cell['source']))
         cosmologies = np.array([[0.2 + i * 0.01, 0.7 + i * 0.006, -1] for i in range(26)])
         X = np.log(cosmologies[:, 1] / growth_today(cosmologies[:, 0], cosmologies[:, 2]))
         rows, theory, values, redshifts, quantities, histogram = [], [], [], [], [], []
@@ -165,6 +171,55 @@ class GEVPDFCrossValidationTests(unittest.TestCase):
             self.assertEqual((ax.get_xscale(), ax.get_yscale()), ('linear', 'linear'))
             self.assertFalse(ax.lines)
         plt.close('all')
+
+    def test_variance_models_predict_held_out_pdfs_without_leakage(self):
+        ns = self.namespace
+        original_parameters = ns['fitted_parameters'].copy()
+        original_cv_parameters = ns['cv_parameters'].copy()
+        original_v = [row['variance_eta'] for row in ns['matched_theory']]
+        try:
+            for i, row in enumerate(ns['matched_theory']):
+                z = ns['fit_source_redshift'][i]
+                v = 0.1 / (0.25 + z)
+                X = ns['cv_X'][row['realisation']]
+                xi = (0.03 + 0.04 * X) + (0.3 + 0.05 * X) * v**(0.55 + 0.02 * X)
+                row['variance_eta'] = v
+                ns['fitted_parameters'][i, fit_names.index('gev_xi')] = xi
+                ns['cv_parameters'][i, 2] = xi
+            with patch.object(plt, 'show'), redirect_stdout(io.StringIO()):
+                exec(compile(self.xi_variance_cell, 'variance plot', 'exec'), ns)
+                plt.close('all')
+                ns['xi_variance_values'][ns['fit_source_redshift'] > 1.5] += 1000
+                for cell in (self.variance_fit_cell, self.variance_cosmology_cell, self.variance_cv_cell):
+                    exec(compile(cell, 'variance analysis', 'exec'), ns)
+                    plt.close('all')
+            scores = ns['variance_cv_scores']
+            self.assertEqual(len(scores), 26 * 6)
+            self.assertEqual(len({(r['realisation'], r['redshift_index']) for r in scores}), 26 * 6)
+            self.assertEqual(sum(r['extrapolated'] for r in scores), 26)
+            np.testing.assert_allclose([r['xi_Power law'] for r in scores],
+                                       [r['xi_fitted'] for r in scores], atol=1e-5)
+            record = scores[0]
+            baseline = ns['score_cv_cosmology']('00', ns['fit_cv_gev_model']('00'))[0]
+            self.assertEqual(record['H_log_E'], baseline['H'])
+            for name in ('Power law', 'Logarithm'):
+                parameters = baseline['parameters'].copy()
+                parameters[2] = record[f'xi_{name}']
+                self.assertAlmostEqual(record[f'H_{name}'],
+                                       ns['cv_histogram_score'](baseline['edges'], baseline['counts'], parameters))
+                prediction = ns['fit_variance_cv_coefficients']('00', name)
+                saved = ns['variance_fits'][name]['00'].copy()
+                try:
+                    ns['variance_fits'][name]['00'] += [1, 2, 3]
+                    np.testing.assert_array_equal(prediction, ns['fit_variance_cv_coefficients']('00', name))
+                finally:
+                    ns['variance_fits'][name]['00'][:] = saved
+        finally:
+            ns['fitted_parameters'][:] = original_parameters
+            ns['cv_parameters'][:] = original_cv_parameters
+            for row, v in zip(ns['matched_theory'], original_v):
+                row['variance_eta'] = v
+            plt.close('all')
 
     def test_hellinger_includes_both_tail_bins_and_rejects_invalid_scale(self):
         score = self.namespace['cv_histogram_score']
