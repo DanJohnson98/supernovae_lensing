@@ -41,11 +41,9 @@ class GEVPDFCrossValidationTests(unittest.TestCase):
         cls.xi_variance_cell = next(''.join(cell['source']) for cell in notebook['cells']
                                     if 'xi_variance_groups = ' in ''.join(cell['source']))
         cls.variance_fit_cell = next(''.join(cell['source']) for cell in notebook['cells']
-                                     if 'def xi_variance_power(' in ''.join(cell['source']))
-        cls.variance_cosmology_cell = next(''.join(cell['source']) for cell in notebook['cells']
-                                           if 'variance_coefficient_labels = ' in ''.join(cell['source']))
+                                     if 'def fit_shared_variance_models(' in ''.join(cell['source']))
         cls.variance_cv_cell = next(''.join(cell['source']) for cell in notebook['cells']
-                                    if 'def fit_variance_cv_coefficients(' in ''.join(cell['source']))
+                                    if 'shared_variance_cv_scores = []' in ''.join(cell['source']))
         cosmologies = np.array([[0.2 + i * 0.01, 0.7 + i * 0.006, -1] for i in range(26)])
         X = np.log(cosmologies[:, 1] / growth_today(cosmologies[:, 0], cosmologies[:, 2]))
         rows, theory, values, redshifts, quantities, histogram = [], [], [], [], [], []
@@ -172,7 +170,7 @@ class GEVPDFCrossValidationTests(unittest.TestCase):
             self.assertFalse(ax.lines)
         plt.close('all')
 
-    def test_variance_models_predict_held_out_pdfs_without_leakage(self):
+    def test_shared_variance_models_predict_held_out_pdfs_without_leakage(self):
         ns = self.namespace
         original_parameters = ns['fitted_parameters'].copy()
         original_cv_parameters = ns['cv_parameters'].copy()
@@ -180,25 +178,32 @@ class GEVPDFCrossValidationTests(unittest.TestCase):
         try:
             for i, row in enumerate(ns['matched_theory']):
                 z = ns['fit_source_redshift'][i]
-                v = 0.1 / (0.25 + z)
-                X = ns['cv_X'][row['realisation']]
-                xi = (0.03 + 0.04 * X) + (0.3 + 0.05 * X) * v**(0.55 + 0.02 * X)
+                group_index = realisations.index(row['realisation'])
+                v = 0.1 / (0.25 + z) * (1 + (25 - group_index) * 0.0003)
+                xi = 0.15 + 0.2 * (np.sqrt(v / 0.1) - 1)
                 row['variance_eta'] = v
                 ns['fitted_parameters'][i, fit_names.index('gev_xi')] = xi
                 ns['cv_parameters'][i, 2] = xi
             with patch.object(plt, 'show'), redirect_stdout(io.StringIO()):
                 exec(compile(self.xi_variance_cell, 'variance plot', 'exec'), ns)
                 plt.close('all')
-                ns['xi_variance_values'][ns['fit_source_redshift'] > 1.5] += 1000
-                for cell in (self.variance_fit_cell, self.variance_cosmology_cell, self.variance_cv_cell):
+                for cell in (self.variance_fit_cell, self.variance_cv_cell):
                     exec(compile(cell, 'variance analysis', 'exec'), ns)
                     plt.close('all')
-            scores = ns['variance_cv_scores']
+            scores = ns['shared_variance_cv_scores']
             self.assertEqual(len(scores), 26 * 6)
             self.assertEqual(len({(r['realisation'], r['redshift_index']) for r in scores}), 26 * 6)
-            self.assertEqual(sum(r['extrapolated'] for r in scores), 26)
+            self.assertEqual(sum(r['extrapolated'] for r in scores), 28)
+            self.assertTrue(scores[0]['extrapolated'])
+            self.assertTrue(next(r['extrapolated'] for r in scores
+                                 if r['realisation'] == 'FID' and r['redshift'] == 1.5))
+            self.assertEqual(ns['shared_variance_cv_models']['00']['n_planes'], 25 * 5)
             np.testing.assert_allclose([r['xi_Power law'] for r in scores],
                                        [r['xi_fitted'] for r in scores], atol=1e-5)
+            v = np.array([0.03, 0.1, 0.8])
+            expected = 0.15 + 0.1 * np.log(v / 0.1)
+            np.testing.assert_allclose(ns['xi_shared_power'](v, 0.15, 0.1, 0), expected)
+            np.testing.assert_allclose(ns['xi_shared_power'](v, 0.15, 0.1, 1e-9), expected, atol=1e-9)
             record = scores[0]
             baseline = ns['score_cv_cosmology']('00', ns['fit_cv_gev_model']('00'))[0]
             self.assertEqual(record['H_log_E'], baseline['H'])
@@ -207,13 +212,25 @@ class GEVPDFCrossValidationTests(unittest.TestCase):
                 parameters[2] = record[f'xi_{name}']
                 self.assertAlmostEqual(record[f'H_{name}'],
                                        ns['cv_histogram_score'](baseline['edges'], baseline['counts'], parameters))
-                prediction = ns['fit_variance_cv_coefficients']('00', name)
-                saved = ns['variance_fits'][name]['00'].copy()
-                try:
-                    ns['variance_fits'][name]['00'] += [1, 2, 3]
-                    np.testing.assert_array_equal(prediction, ns['fit_variance_cv_coefficients']('00', name))
-                finally:
-                    ns['variance_fits'][name]['00'][:] = saved
+            saved = ns['xi_variance_values'].copy()
+            excluded = (ns['cv_groups'] == '00') | (ns['fit_source_redshift'] > 1.5)
+            try:
+                ns['xi_variance_values'][excluded] += 1000
+                unchanged = ns['fit_shared_variance_models']('00')
+                for name in ('Power law', 'Logarithm'):
+                    np.testing.assert_array_equal(
+                        unchanged['fits'][name]['coefficients'],
+                        ns['shared_variance_cv_models']['00']['fits'][name]['coefficients'])
+            finally:
+                ns['xi_variance_values'][:] = saved
+            training_point = (ns['cv_groups'] == '01') & (ns['fit_source_redshift'] == 0.6)
+            try:
+                ns['xi_variance_values'][training_point] += 0.1
+                changed = ns['fit_shared_variance_models']('00')
+                self.assertFalse(np.allclose(changed['fits']['Power law']['coefficients'],
+                                             ns['shared_variance_cv_models']['00']['fits']['Power law']['coefficients']))
+            finally:
+                ns['xi_variance_values'][:] = saved
         finally:
             ns['fitted_parameters'][:] = original_parameters
             ns['cv_parameters'][:] = original_cv_parameters
