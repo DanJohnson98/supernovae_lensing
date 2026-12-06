@@ -44,6 +44,8 @@ class GEVPDFCrossValidationTests(unittest.TestCase):
                                      if 'def fit_shared_variance_models(' in ''.join(cell['source']))
         cls.variance_cv_cell = next(''.join(cell['source']) for cell in notebook['cells']
                                     if 'shared_variance_cv_scores = []' in ''.join(cell['source']))
+        cls.shared_grid_cell = next(''.join(cell['source']) for cell in notebook['cells']
+                                   if 'shared_xi_model = ' in ''.join(cell['source']))
         cosmologies = np.array([[0.2 + i * 0.01, 0.7 + i * 0.006, -1] for i in range(26)])
         X = np.log(cosmologies[:, 1] / growth_today(cosmologies[:, 0], cosmologies[:, 2]))
         rows, theory, values, redshifts, quantities, histogram = [], [], [], [], [], []
@@ -212,6 +214,24 @@ class GEVPDFCrossValidationTests(unittest.TestCase):
                 parameters[2] = record[f'xi_{name}']
                 self.assertAlmostEqual(record[f'H_{name}'],
                                        ns['cv_histogram_score'](baseline['edges'], baseline['counts'], parameters))
+            output = io.StringIO()
+            with patch.object(plt, 'show'), redirect_stdout(output):
+                exec(compile(self.shared_grid_cell, 'shared PDF grid', 'exec'), ns)
+            model_name = ns['shared_xi_model']
+            score_by_plane = {(r['realisation'], r['redshift_index']): r for r in scores}
+            for result, ax in zip(ns['shared_selected_scores'], ns['axes'].flat):
+                summary = score_by_plane[(result['realisation'], result['redshift_index'])]
+                self.assertEqual(result[f'H_{model_name}'], summary[f'H_{model_name}'])
+                parameters = result['predicted_parameters'][model_name]
+                np.testing.assert_array_equal(parameters[:2], result['baseline']['parameters'][:2])
+                predicted_line = next(line for line in ax.lines if line.get_label().startswith('Predicted: H='))
+                np.testing.assert_allclose(predicted_line.get_ydata(), genextreme.pdf(
+                    result['baseline']['E'] - predicted_line.get_xdata(), -parameters[2],
+                    loc=parameters[0], scale=parameters[1]))
+                self.assertEqual(predicted_line.get_label(), f"Predicted: H={summary[f'H_{model_name}']:.3f}")
+                self.assertTrue(any(line.get_label().startswith('Gaussian: H=') for line in ax.lines))
+                self.assertIn(f"Source z={result['redshift']:.4g}: predicted H=", output.getvalue())
+            plt.close('all')
             saved = ns['xi_variance_values'].copy()
             excluded = (ns['cv_groups'] == '00') | (ns['fit_source_redshift'] > 1.5)
             try:
