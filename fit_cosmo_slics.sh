@@ -11,5 +11,5 @@
 set -e
 source ~/lenstronomyenv/bin/activate
 
-# One job fits GEVs to negated magnitude shifts before building the joint interpolator.
+# One job produces both free and empty-beam-constrained GEV fits.
 python -u fit_cosmo_slics.py "$@"

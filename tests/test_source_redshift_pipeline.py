@@ -67,9 +67,10 @@ class SourceRedshiftPipelineTests(unittest.TestCase):
                         writer.writerows((i, z, k, k) for k in np.linspace(-0.02, 0.02, 30))
 
             endpoints = []
-            def fit(values, endpoint, bins):
-                endpoints.append(endpoint)
-                return (dict(n_at_or_above_endpoint=0, gev_at_bound=False, **dict.fromkeys(fit_cosmo_slics.fit_names, 1)),
+            def fit(values, endpoint, bins, *, constrained=False):
+                endpoints.append((endpoint, constrained))
+                return (dict(n_at_or_above_endpoint=0, gev_at_bound=False,
+                             gev_nu=1 - endpoint if constrained else 1, gev_sigma=1, gev_xi=1),
                         np.array([-np.inf, np.inf]), np.array([len(values)]))
 
             fits = root / 'fits'
@@ -80,8 +81,14 @@ class SourceRedshiftPipelineTests(unittest.TestCase):
                 fit_rows = list(csv.DictReader(file))
             self.assertEqual(float(fit_rows[0]['redshift']), source[0])
             self.assertEqual(float(fit_rows[0]['lens_redshift']), lens[0])
-            self.assertAlmostEqual(endpoints[0], fit_cosmo_slics.empty_beam_delta_mu(source[0], 0.3, -1))
-            self.assertNotEqual(endpoints[0], fit_cosmo_slics.empty_beam_delta_mu(lens[0], 0.3, -1))
+            self.assertAlmostEqual(endpoints[0][0], fit_cosmo_slics.empty_beam_delta_mu(source[0], 0.3, -1))
+            self.assertNotEqual(endpoints[0][0], fit_cosmo_slics.empty_beam_delta_mu(lens[0], 0.3, -1))
+            self.assertEqual(endpoints[:2], [(endpoints[0][0], False), (endpoints[0][0], True)])
+            bounded_fits = root / fit_cosmo_slics.constrained_output_name
+            with (bounded_fits / 'fit_parameters.csv').open(newline='') as file:
+                bounded_rows = list(csv.DictReader(file))
+            self.assertAlmostEqual(float(bounded_rows[0]['gev_nu']), 1 - endpoints[0][0])
+            self.assertEqual((bounded_fits / 'histograms.csv').read_bytes(), (fits / 'histograms.csv').read_bytes())
 
             descriptor_z = []
             def descriptor(z, cosmo, power, settings):
