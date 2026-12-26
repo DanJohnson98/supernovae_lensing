@@ -1,4 +1,4 @@
-"""Fit three-parameter GEVs directly to COSMO-SLICS magnitude shifts."""
+"""Fit three-parameter GEVs to negated COSMO-SLICS magnitude shifts."""
 
 import argparse
 import csv
@@ -15,21 +15,24 @@ from fit_cosmo_slics_old import best_fit, cosmo_names, empty_beam_delta_mu, load
 
 coordinates = ('redshift', *cosmo_names)
 fit_names = ('gev_nu', 'gev_sigma', 'gev_xi')
-output_name = 'magnitude_fits_gev_free_source_z'
+output_name = 'magnitude_fits_gev_negated_source_z'
+fit_variable = 'negative_delta_mu'
 
 
-def gev_cdf(delta_mu, nu, sigma, xi):
-    """GEV in magnitude shift; SciPy uses the opposite shape sign."""
-    return genextreme.cdf(delta_mu, -xi, loc=nu, scale=sigma)
+def gev_cdf(x, nu, sigma, xi):
+    """GEV in x = -delta_mu; SciPy uses the opposite shape sign."""
+    return genextreme.cdf(x, -xi, loc=nu, scale=sigma)
 
 
 def fit_histogram(delta_mus, endpoint, bins):
+    """Fit negated samples and return bin edges in x = -delta_mu."""
     values = np.asarray(delta_mus, dtype=float)
     if values.ndim != 1 or not values.size or not np.isfinite(values).all() or not np.isfinite(endpoint):
         raise ValueError('Expected finite magnitude shifts and a finite empty-beam endpoint')
     if bins < 5:
         raise ValueError('Use at least five histogram bins')
-    values = np.sort(values)
+    n_at_or_above_endpoint = np.count_nonzero(values >= endpoint)
+    values = np.sort(-values)
     if np.unique(values).size < 4:
         raise ValueError('Need at least four distinct magnitude shifts to fit a GEV')
 
@@ -56,7 +59,7 @@ def fit_histogram(delta_mus, endpoint, bins):
     nu, log_sigma, xi = gev.x
     result = dict(gev_nu=centre + unit * nu, gev_sigma=unit * np.exp(log_sigma), gev_xi=xi,
                   delta_mu_empty=endpoint, n_samples=values.size,
-                  n_at_or_above_endpoint=np.count_nonzero(values >= endpoint),
+                  n_at_or_above_endpoint=n_at_or_above_endpoint,
                   gev_hellinger=np.sqrt(gev.cost), gev_at_bound=bool(gev.active_mask.any()))
     return result, edges, counts
 
@@ -74,13 +77,14 @@ def make_interpolator(rows):
         values = [[row[key] for key in fit_names] for row in group]
         curves.append(interp1d(redshifts, values, axis=0, bounds_error=False, fill_value=np.nan))
     weights = LinearNDInterpolator(list(groups), np.eye(len(groups)), rescale=True)
-    return dict(weights=weights, curves=curves, coordinates=coordinates, fit_names=fit_names)
+    return dict(weights=weights, curves=curves, coordinates=coordinates, fit_names=fit_names,
+                fit_variable=fit_variable)
 
 
 def interpolate_parameters(interpolator, points):
-    """Return (nu, sigma, xi) per (source redshift, OM, S8, h, w0)."""
-    if interpolator['fit_names'] != fit_names:
-        raise ValueError('Expected a free-location magnitude-shift GEV parameter interpolator')
+    """Return (nu, sigma, xi) for x = -delta_mu per (source redshift, OM, S8, h, w0)."""
+    if interpolator.get('fit_variable') != fit_variable or interpolator['fit_names'] != fit_names:
+        raise ValueError('Expected a negated-magnitude-shift GEV parameter interpolator')
     points = np.atleast_2d(np.asarray(points, dtype=float))
     if points.shape[1] != len(coordinates):
         raise ValueError(f'Expected query columns {coordinates}')
@@ -130,11 +134,11 @@ def run(data_dir, output_dir, input_format, bins, z_planes_dir=default_z_planes_
         writer.writerows(rows)
     with open(output_dir / 'histograms.csv', 'w', newline='') as file:
         writer = csv.writer(file)
-        writer.writerow(['realisation', 'redshift_index', 'delta_mu_left', 'delta_mu_right', 'count'])
+        writer.writerow(['realisation', 'redshift_index', 'x_left', 'x_right', 'count'])
         writer.writerows(histograms)
     with open(output_dir / 'parameter_interpolator.pkl', 'wb') as file:
         pickle.dump(interpolator, file, protocol=pickle.HIGHEST_PROTOCOL)
-    print(f'Saved {len(rows)} free-location GEV fits and the parameter interpolator to {output_dir}')
+    print(f'Saved {len(rows)} negated-magnitude-shift GEV fits and the parameter interpolator to {output_dir}')
 
 
 if __name__ == '__main__':
