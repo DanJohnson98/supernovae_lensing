@@ -78,7 +78,7 @@ def load_samples(data_dir, realisation, redshifts, input_format, source_redshift
         for i, entry in enumerate(data):
             validate_result_redshifts(entry, redshifts[i], source_redshifts[i], path)
             yield entry['sampled_kappas'], entry['delta_mus']
-    else:
+    elif input_format == 'csv':
         path = data_dir / f'{realisation}_results.csv'
         with open(path, newline='') as file:
             header = next(csv.reader(file))
@@ -94,6 +94,8 @@ def load_samples(data_dir, realisation, redshifts, input_format, source_redshift
             selected = indices == i
             validate_csv_redshifts(header, data, selected, i, redshifts, source_redshifts, path)
             yield kappas[selected], delta_mus[selected]
+    else:
+        raise ValueError(f'Unknown sample input format: {input_format!r}; expected pickle or csv')
 
 
 def sample_diagnostics(kappas, delta_mus, geometry):
@@ -117,7 +119,7 @@ def sample_diagnostics(kappas, delta_mus, geometry):
     return result
 
 
-def run(data_dir, output_dir, input_format='csv', selected=None, slab_width=252.5,
+def run(data_dir, output_dir, input_format='pickle', selected=None, slab_width=252.5,
         z_planes_dir=default_z_planes_dir):
     selected = realisations if selected is None else selected
     if not selected or len(set(selected)) != len(selected) or any(r not in realisations for r in selected):
@@ -156,7 +158,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--data-dir', type=Path, default=Path('Data', 'COSMO-SLICS'))
     parser.add_argument('--output-dir', type=Path)
-    parser.add_argument('--input-format', choices=('csv', 'pickle'), default='csv')
+    parser.add_argument('--input-format', choices=('pickle', 'csv'), default='pickle',
+                        help='Sample input format (default: pickle; only load trusted pickles)')
     parser.add_argument('--realisations', nargs='+', choices=realisations, default=realisations)
     parser.add_argument('--slab-width', type=float, default=252.5, help='Slab thickness in Mpc/h')
     parser.add_argument('--z-planes-dir', type=Path, default=default_z_planes_dir)

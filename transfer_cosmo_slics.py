@@ -329,7 +329,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--data-dir', type=Path, default=Path('Data', 'COSMO-SLICS'))
     parser.add_argument('--output-dir', type=Path)
-    parser.add_argument('--input-format', choices=('csv', 'pickle'), default='csv')
+    parser.add_argument('--input-format', choices=('pickle', 'csv'), default='pickle',
+                        help='Sample input format (default: pickle; only load trusted pickles)')
     parser.add_argument('--z-planes-dir', type=Path, default=default_z_planes_dir)
     for key, value in default_settings.items():
         parser.add_argument('--' + key.replace('_', '-'), type=type(value), default=value)

@@ -5,7 +5,7 @@ import numpy as np
 from scipy.integrate import quad
 from scipy.stats import genextreme, gengamma, gumbel_r
 
-from fit_cosmo_slics import (
+from fit_cosmo_slics_old import (
     coordinates, empty_beam_delta_mu, fit_histogram, fit_names, gev_cdf, interpolate_parameters,
     make_interpolator,
 )

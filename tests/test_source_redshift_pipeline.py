@@ -69,7 +69,7 @@ class SourceRedshiftPipelineTests(unittest.TestCase):
             endpoints = []
             def fit(values, endpoint, bins):
                 endpoints.append(endpoint)
-                return (dict(n_outside_levy=0, levy_at_bound=False, **dict.fromkeys(fit_cosmo_slics.fit_names, 1)),
+                return (dict(n_at_or_above_endpoint=0, gev_at_bound=False, **dict.fromkeys(fit_cosmo_slics.fit_names, 1)),
                         np.array([-np.inf, np.inf]), np.array([len(values)]))
 
             fits = root / 'fits'

@@ -11,5 +11,5 @@
 set -e
 source ~/lenstronomyenv/bin/activate
 
-# One job fits all realisations before building the joint interpolator.
+# One job fits bounded GEVs for all realisations before building the joint interpolator.
 python -u fit_cosmo_slics.py "$@"

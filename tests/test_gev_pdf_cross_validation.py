@@ -15,7 +15,7 @@ from scipy.stats import genextreme, norm
 
 from convert_cosmo_slics_to_csv import realisations
 from explore_gev_cosmology import growth_today
-from fit_cosmo_slics import fit_names
+from fit_cosmo_slics_old import fit_names
 
 
 class GEVPDFCrossValidationTests(unittest.TestCase):

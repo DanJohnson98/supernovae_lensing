@@ -68,17 +68,17 @@ class EmptyBeamDiagnosticTests(unittest.TestCase):
                 distributions.append(dict(sampled_kappas=kappa, delta_mus=5*np.log10(1-kappa)))
             with open(data_dir / '00_results', 'wb') as file:
                 pickle.dump(distributions, file)
+            pickle_results = run(data_dir, data_dir / 'pickle', selected=['00'], z_planes_dir=data_dir)
             with open(data_dir / '00_results.csv', 'w', newline='') as file:
                 writer = csv.writer(file)
                 writer.writerow(['redshift_index', 'redshift', 'sampled_kappas', 'delta_mus'])
                 for i, (z, d) in enumerate(zip(redshifts, distributions)):
                     writer.writerows((i, z, k, mu) for k, mu in zip(d['sampled_kappas'], d['delta_mus']))
             original = (data_dir / '00_results.csv').read_bytes()
-            results = [run(data_dir, data_dir / fmt, fmt, ['00'], z_planes_dir=data_dir)
-                       for fmt in ('csv', 'pickle')]
-            self.assertEqual(results[0], results[1])
-            self.assertEqual([r['candidate_n_slabs'] for r in results[0]], [3, 2, 1])
-            self.assertEqual([r['source_redshift'] for r in results[0]], sources)
+            csv_results = run(data_dir, data_dir / 'csv', 'csv', ['00'], z_planes_dir=data_dir)
+            self.assertEqual(csv_results, pickle_results)
+            self.assertEqual([r['candidate_n_slabs'] for r in pickle_results], [3, 2, 1])
+            self.assertEqual([r['source_redshift'] for r in pickle_results], sources)
             self.assertEqual((data_dir / '00_results.csv').read_bytes(), original)
             with open(data_dir / 'csv' / 'empty_beam_audit.csv', newline='') as file:
                 self.assertEqual(len(list(csv.DictReader(file))), 3)
