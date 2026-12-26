@@ -32,7 +32,7 @@ class GEVPDFCrossValidationTests(unittest.TestCase):
         cls.two_all_cell = next(''.join(cell['source']) for cell in notebook['cells']
                                 if ''.join(cell['source']).startswith('two_cv_models = {}'))
         cls.fit_cells = [next(''.join(cell['source']) for cell in notebook['cells'] if marker in ''.join(cell['source']))
-                         for marker in ('def positive_power_law_empty_beam(', 'def linear_mu_empty_beam(',
+                         for marker in ('def positive_power_law_empty_beam(', 'def linear_nu_empty_beam(',
                                         'sigma_eb_fits = {}', 'xi_eb_fits = {}')]
         cls.export_cell = next(''.join(cell['source']) for cell in notebook['cells']
                                if 'def export_fit_columns(' in ''.join(cell['source']))
@@ -53,16 +53,16 @@ class GEVPDFCrossValidationTests(unittest.TestCase):
             A, B, m, c = 0.13 + 0.05*X[i], 0.78 + 0.1*X[i], -0.17 - 0.04*X[i], 0.004 + 0.15*X[i]
             for index, (z, E) in enumerate(zip((0.1, 0.3, 0.6, 1, 1.5, 2),
                                                 (0.004, 0.03, 0.08, 0.2, 0.32, 0.45))):
-                mu, sigma, xi = 0.94*E**1.03, A*E**B, m*np.log10(E) + c
+                nu, sigma, xi = 0.94*E**1.03, A*E**B, m*np.log10(E) + c
                 edges = np.unique(np.r_[-np.inf, 0, genextreme.ppf(
-                    np.linspace(0.02, 0.98, 20), -xi, loc=mu, scale=sigma), np.inf])
-                counts = np.rint(1e6 * np.diff(genextreme.cdf(edges, -xi, loc=mu, scale=sigma))).astype(int)
+                    np.linspace(0.02, 0.98, 20), -xi, loc=nu, scale=sigma), np.inf])
+                counts = np.rint(1e6 * np.diff(genextreme.cdf(edges, -xi, loc=nu, scale=sigma))).astype(int)
                 rows.append(dict(realisation=group, redshift_index=index, delta_mu_empty=E,
                                  n_samples=int(counts.sum())))
                 theory.append(dict(realisation=group, OM=cosmologies[i, 0],
                                    S8=cosmologies[i, 1], w0=-1, h=0.7, sigma8=0.8,
                                    variance_eta=0.02 + 0.001*i + 0.03*z))
-                values.append([0, 1, 1, mu, sigma, xi])
+                values.append([0, 1, 1, nu, sigma, xi])
                 redshifts.append(z)
                 quantities.append([1000, 0.001, E])
                 histogram.extend((group, index, left, right, int(count))
@@ -101,10 +101,10 @@ class GEVPDFCrossValidationTests(unittest.TestCase):
             ns['cv_parameters'][held_out] += np.array([1, 2, 3])
             unchanged = ns['fit_cv_gev_model']('00')
             np.testing.assert_array_equal(original['lines'], unchanged['lines'])
-            self.assertEqual((original['mu_A'], original['mu_B']), (unchanged['mu_A'], unchanged['mu_B']))
+            self.assertEqual((original['nu_A'], original['nu_B']), (unchanged['nu_A'], unchanged['nu_B']))
             ns['cv_parameters'][~held_out, 0] *= 0.8
             changed = ns['fit_cv_gev_model']('00')
-            self.assertAlmostEqual(changed['mu_A'], 0.8*original['mu_A'], places=6)
+            self.assertAlmostEqual(changed['nu_A'], 0.8*original['nu_A'], places=6)
         finally:
             ns['cv_parameters'][:] = parameters
         self.assertNotIn('00', original['training_groups'])
@@ -122,13 +122,13 @@ class GEVPDFCrossValidationTests(unittest.TestCase):
                 plt.close('all')
             exec(compile(self.export_cell, 'GEV fit export', 'exec'), ns)
         selected = ns['fit_source_redshift'] <= 1.5
-        for key in ('mu_eb_selected', 'sigma_eb_selected', 'xi_eb_selected'):
+        for key in ('nu_eb_selected', 'sigma_eb_selected', 'xi_eb_selected'):
             np.testing.assert_array_equal(ns[key], selected)
-        self.assertEqual(ns['mu_eb_fit']['n_points'], 26 * 5)
+        self.assertEqual(ns['nu_eb_fit']['n_points'], 26 * 5)
         with (self.fit_dir / 'gev_empty_beam_fit_coefficients.csv').open(newline='') as file:
             exported = list(csv.DictReader(file))
         for row in exported:
-            for prefix in ('mu_global', 'sigma', 'xi'):
+            for prefix in ('nu_global', 'sigma', 'xi'):
                 self.assertEqual(float(row[f'{prefix}_maximum_redshift']), 1.5)
                 self.assertEqual(float(row[f'{prefix}_z_max']), 1.5)
         model = ns['fit_cv_gev_model']('00')
@@ -138,10 +138,10 @@ class GEVPDFCrossValidationTests(unittest.TestCase):
             ns['cv_parameters'][ns['fit_source_redshift'] > 1.5] += [1, 2, 3]
             unchanged = ns['fit_cv_gev_model']('00')
             np.testing.assert_array_equal(model['lines'], unchanged['lines'])
-            self.assertEqual((model['mu_A'], model['mu_B']), (unchanged['mu_A'], unchanged['mu_B']))
+            self.assertEqual((model['nu_A'], model['nu_B']), (unchanged['nu_A'], unchanged['nu_B']))
             ns['cv_parameters'][ns['fit_source_redshift'] == 1.5, 0] *= 0.8
             included = ns['fit_cv_gev_model']('00')
-            self.assertNotEqual(model['mu_A'], included['mu_A'])
+            self.assertNotEqual(model['nu_A'], included['nu_A'])
         finally:
             ns['cv_parameters'][:] = saved
 
@@ -352,7 +352,7 @@ class GEVPDFCrossValidationTests(unittest.TestCase):
             ns['cv_parameters'][ns['cv_groups'] == '00'] += [1, 2, 3]
             unchanged = ns['fit_cv_gev_model']('00', ns['two_predictors'])
             np.testing.assert_array_equal(model['lines'], unchanged['lines'])
-            self.assertEqual((model['mu_A'], model['mu_B']), (unchanged['mu_A'], unchanged['mu_B']))
+            self.assertEqual((model['nu_A'], model['nu_B']), (unchanged['nu_A'], unchanged['nu_B']))
             collinear = {group: np.array([1.0, 1.0]) for group in realisations}
             with self.assertRaisesRegex(ValueError, 'span the linear fit'):
                 ns['fit_cv_gev_model']('00', collinear)

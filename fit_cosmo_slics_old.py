@@ -22,7 +22,16 @@ from convert_cosmo_slics_to_csv import (
 
 cosmo_names = ('OM', 'S8', 'h', 'w0')
 coordinates = ('redshift', *cosmo_names)
-fit_names = ('levy_log_x0', 'levy_n', 'levy_m', 'gev_mu', 'gev_sigma', 'gev_xi')
+fit_names = ('levy_log_x0', 'levy_n', 'levy_m', 'gev_nu', 'gev_sigma', 'gev_xi')
+
+
+def read_fit_parameters(file):
+    """Read reflected fits, accepting the historical location column name."""
+    rows = list(csv.DictReader(file))
+    for row in rows:
+        if 'gev_nu' not in row:
+            row['gev_nu'] = row.pop('gev_mu')
+    return rows
 
 
 ################################################ Load data ###############################################
@@ -99,10 +108,10 @@ def levy_cdf(N, log_x0, n, m):
     return result
 
 
-def gev_cdf(N, mu, sigma, xi):
+def gev_cdf(N, nu, sigma, xi):
     """Reflected magnitude-shift GEV: xi is the paper's shape, not SciPy's c."""
     # note that there is a sign convention difference here, our xi equals -c in SciPy's genextreme.
-    return genextreme.cdf(N, -xi, loc=mu, scale=sigma)
+    return genextreme.cdf(N, -xi, loc=nu, scale=sigma)
 
 
 ################################################ Histogram fits ##########################################

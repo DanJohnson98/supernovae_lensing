@@ -64,6 +64,10 @@ def load_coefficients(path):
         rows = list(csv.DictReader(file))
     if sorted(r['realisation'] for r in rows) != [f'{i:02d}' for i in range(25)] + ['FID']:
         raise ValueError('Expected exactly one row each for 00-24 and FID')
+    for row in rows:
+        for key in tuple(row):
+            if key.startswith('mu_global_'):
+                row.setdefault('nu_global_' + key.removeprefix('mu_global_'), row.pop(key))
     return rows
 
 

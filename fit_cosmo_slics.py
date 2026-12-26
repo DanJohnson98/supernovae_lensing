@@ -1,4 +1,4 @@
-"""Fit empty-beam-bounded GEVs directly to COSMO-SLICS magnitude shifts."""
+"""Fit three-parameter GEVs directly to COSMO-SLICS magnitude shifts."""
 
 import argparse
 import csv
@@ -7,22 +7,20 @@ from pathlib import Path
 
 import numpy as np
 from scipy.interpolate import LinearNDInterpolator, interp1d
-from scipy.stats import weibull_min
+from scipy.stats import genextreme
 
 from convert_cosmo_slics_to_csv import default_z_planes_dir, load_all_redshifts, load_source_redshifts, realisations
 from fit_cosmo_slics_old import best_fit, cosmo_names, empty_beam_delta_mu, load_cosmologies, load_distributions
 
 
 coordinates = ('redshift', *cosmo_names)
-fit_names = ('gev_sigma', 'gev_xi')
-output_name = 'magnitude_fits_gev_bounded_source_z'
+fit_names = ('gev_nu', 'gev_sigma', 'gev_xi')
+output_name = 'magnitude_fits_gev_free_source_z'
 
 
-def gev_cdf(delta_mu, endpoint, sigma, xi):
-    """GEV with xi < 0 and location endpoint + sigma/xi."""
-    if not np.isfinite(sigma) or sigma <= 0 or not np.isfinite(xi) or xi >= 0:
-        raise ValueError('The upper-bounded GEV requires finite sigma > 0 and xi < 0')
-    return weibull_min.sf(endpoint - np.asarray(delta_mu), -1 / xi, scale=-sigma / xi)
+def gev_cdf(delta_mu, nu, sigma, xi):
+    """GEV in magnitude shift; SciPy uses the opposite shape sign."""
+    return genextreme.cdf(delta_mu, -xi, loc=nu, scale=sigma)
 
 
 def fit_histogram(delta_mus, endpoint, bins):
@@ -32,30 +30,33 @@ def fit_histogram(delta_mus, endpoint, bins):
     if bins < 5:
         raise ValueError('Use at least five histogram bins')
     values = np.sort(values)
-    gaps = endpoint - values[values < endpoint]
-    if np.unique(gaps).size < 3:
-        raise ValueError('Need at least three distinct magnitude shifts below the empty-beam endpoint')
+    if np.unique(values).size < 4:
+        raise ValueError('Need at least four distinct magnitude shifts to fit a GEV')
 
-    edges = np.unique(np.r_[-np.inf, endpoint, np.quantile(values, np.arange(1, bins) / bins), np.inf])
+    edges = np.unique(np.r_[-np.inf, np.quantile(values, np.arange(1, bins) / bins), np.inf])
     counts = np.diff(np.searchsorted(values, edges, side='left'))
     observed = np.sqrt(counts / values.size)
-    unit = np.median(gaps)
-    scaled_gaps = (endpoint - edges) / unit
+    q25, centre, q75 = np.quantile(values, [0.25, 0.5, 0.75])
+    unit = q75 - q25
+    if unit == 0:
+        unit = values[-1] - values[0]
+    scaled_edges = (edges - centre) / unit
 
-    # Fit log Weibull width and shape; evaluating in endpoint gaps avoids
-    # cancellation from subtracting a potentially distant GEV location.
-    def residuals(log_params):
-        width, shape = np.exp(log_params)
-        cdf = weibull_min.sf(scaled_gaps, shape, scale=width)
-        return np.sqrt(np.diff(cdf)) - observed
+    def residuals(params):
+        nu, log_sigma, xi = params
+        cdf = gev_cdf(scaled_edges, nu, np.exp(log_sigma), xi)
+        return np.sqrt(np.maximum(np.diff(cdf), 0)) - observed
 
-    starts = [(-np.log(np.log(2)) / shape, np.log(shape)) for shape in (0.5, 1, 2, 5)]
-    gev = best_fit(residuals, starts, (-20, 20))
-    width, shape = np.exp(gev.x)
-    sigma, xi = width * unit / shape, -1 / shape
-    result = dict(gev_sigma=sigma, gev_xi=xi, gev_mu=endpoint + sigma / xi,
+    starts = []
+    for xi in (0, -0.2, 0.2):
+        a, median, b = genextreme.ppf([0.25, 0.5, 0.75], -xi)
+        scale = (q75 - q25) / unit / (b - a) if q75 > q25 else 1
+        starts.append((-median * scale, np.log(scale), xi))
+    gev = best_fit(residuals, starts, ([-np.inf, -30, -np.inf], [np.inf, 30, np.inf]))
+    nu, log_sigma, xi = gev.x
+    result = dict(gev_nu=centre + unit * nu, gev_sigma=unit * np.exp(log_sigma), gev_xi=xi,
                   delta_mu_empty=endpoint, n_samples=values.size,
-                  n_at_or_above_endpoint=values.size - gaps.size,
+                  n_at_or_above_endpoint=np.count_nonzero(values >= endpoint),
                   gev_hellinger=np.sqrt(gev.cost), gev_at_bound=bool(gev.active_mask.any()))
     return result, edges, counts
 
@@ -77,9 +78,9 @@ def make_interpolator(rows):
 
 
 def interpolate_parameters(interpolator, points):
-    """Return (sigma, xi) per (source redshift, OM, S8, h, w0)."""
+    """Return (nu, sigma, xi) per (source redshift, OM, S8, h, w0)."""
     if interpolator['fit_names'] != fit_names:
-        raise ValueError('Expected a bounded-GEV parameter interpolator')
+        raise ValueError('Expected a free-location magnitude-shift GEV parameter interpolator')
     points = np.atleast_2d(np.asarray(points, dtype=float))
     if points.shape[1] != len(coordinates):
         raise ValueError(f'Expected query columns {coordinates}')
@@ -115,7 +116,7 @@ def run(data_dir, output_dir, input_format, bins, z_planes_dir=default_z_planes_
                 raise ValueError(f'{realisation}, z={z}: {error}') from error
             if fit['n_at_or_above_endpoint'] or fit['gev_at_bound']:
                 print(f"{realisation}, z={z}: {fit['n_at_or_above_endpoint']}/{fit['n_samples']} samples "
-                      f"at or above support endpoint; at numerical bound: {fit['gev_at_bound']}", flush=True)
+                      f"at or above the empty-beam reference; at numerical bound: {fit['gev_at_bound']}", flush=True)
             rows.append(dict(realisation=realisation, redshift_index=index, lens_redshift=lens_redshifts[index],
                              redshift=z, **cosmo, **fit))
             histograms.extend((realisation, index, left, right, count)
@@ -133,7 +134,7 @@ def run(data_dir, output_dir, input_format, bins, z_planes_dir=default_z_planes_
         writer.writerows(histograms)
     with open(output_dir / 'parameter_interpolator.pkl', 'wb') as file:
         pickle.dump(interpolator, file, protocol=pickle.HIGHEST_PROTOCOL)
-    print(f'Saved {len(rows)} bounded GEV fits and the parameter interpolator to {output_dir}')
+    print(f'Saved {len(rows)} free-location GEV fits and the parameter interpolator to {output_dir}')
 
 
 if __name__ == '__main__':
@@ -142,7 +143,7 @@ if __name__ == '__main__':
     parser.add_argument('--output-dir', type=Path, help=f'Default: {output_name} in the data directory')
     parser.add_argument('--input-format', choices=('pickle', 'csv'), default='pickle',
                         help='Sample input format (default: pickle; only load trusted pickles)')
-    parser.add_argument('--bins', type=int, default=80, help='Number of quantile bins before adding the endpoint')
+    parser.add_argument('--bins', type=int, default=80, help='Number of quantile bins')
     parser.add_argument('--z-planes-dir', type=Path, default=default_z_planes_dir)
     args = parser.parse_args()
     run(args.data_dir, args.output_dir or args.data_dir / output_name,
