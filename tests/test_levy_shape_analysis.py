@@ -12,10 +12,11 @@ matplotlib.use('Agg')
 import numpy as np
 from matplotlib import pyplot as plt
 
-from alt_distributions_cosmo_slics import Levy, SETTINGS
-from fit_cosmo_slics import binned_scores, first_order_std
-from levy_shape_analysis import (correlation_diagnostics, features_from_theory, fit_law, predict_law,
-                                 prepare_levy_data, validate_levy_laws)
+from alt_distributions_cosmo_slics import Levy, SETTINGS, row_names
+from fit_cosmo_slics import binned_scores, first_order_std, output_name
+from levy_shape_analysis import (correlation_diagnostics, features_from_theory, fit_law,
+                                 fit_redshift_law_folds, predict_law, prepare_levy_data,
+                                 validate_levy_laws)
 
 
 def synthetic_items():
@@ -42,6 +43,21 @@ def synthetic_items():
 
 
 class LevyPredictionTests(unittest.TestCase):
+    def test_fixed_redshift_law_recovers_coefficients_and_excludes_entire_target_group(self):
+        items = synthetic_items()
+        features = features_from_theory([item['theory'] for item in items])
+        groups = np.array([item['key'][0] for item in items])
+        coefficients = [0.5, -0.4, 0.3]
+        target = np.exp(coefficients[0] + coefficients[1] * features['log(s/E)']
+                        + coefficients[2] * features['log(z)'])
+        held = groups == '0'
+        full, folds = fit_redshift_law_folds(features, target, groups)
+        np.testing.assert_allclose(full['coefficients'], coefficients, atol=1e-3)
+        np.testing.assert_allclose(folds['0']['coefficients'], coefficients, atol=1e-3)
+        target[held] = np.nan
+        _, without_targets = fit_redshift_law_folds(features, target, groups)
+        np.testing.assert_array_equal(folds['0']['coefficients'], without_targets['0']['coefficients'])
+
     def test_feature_law_and_out_of_range_flags(self):
         items = synthetic_items()
         features = features_from_theory([i['theory'] for i in items])
@@ -121,6 +137,60 @@ class LevyPredictionTests(unittest.TestCase):
             self.assertIn('Per held-out cosmology', output.getvalue())
             self.assertEqual(len(context['levy_cv']['choices']), 5)
         plt.close('all')
+
+    def test_standalone_notebook_loads_cache_and_scores_every_plane(self):
+        self.addCleanup(plt.close, 'all')
+        items = synthetic_items()
+        model = Levy('levy', SETTINGS)
+
+        def write_csv(path, fields, rows):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open('w', newline='') as file:
+                writer = csv.DictWriter(file, fieldnames=fields)
+                writer.writeheader()
+                writer.writerows(rows)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            theory = [item['theory'] for item in items]
+            write_csv(root / 'transfer_study_source_z' / 'training_summary.csv', theory[0].keys(), theory)
+            fits, bins, scores = [], [], []
+            for item in items:
+                name, index = item['key']
+                plane = item['plane']
+                key = dict(realisation=name, redshift_index=index)
+                fits.append(dict(key, redshift=plane['z'], delta_mu_empty=plane['E'],
+                                 gev_nu=0., gev_sigma=0.1, gev_xi=0.2, gev_hellinger=0.2))
+                bins.extend(dict(key, x_left=left, x_right=right, count=count)
+                            for left, right, count in zip(plane['edges'][:-1], plane['edges'][1:], plane['counts']))
+                params = model.from_moments(plane['E'], 0., plane['s'], item['m'])
+                for form in ('free', 'moments'):
+                    scores.append(dict(key, **{k: plane[k] for k in ('E', 'z', 'K', 's', 'v_eta')},
+                                       model='levy', form=form, status='ok', at_bound=False,
+                                       H=item['H'], params=json.dumps(params.tolist())))
+            write_csv(root / output_name / 'fit_parameters.csv', fits[0].keys(), fits)
+            write_csv(root / output_name / 'histograms.csv', bins[0].keys(), bins)
+            write_csv(root / 'cached' / 'scores.csv', row_names, scores)
+            settings = dict(SETTINGS, data_dir=root, output_dir=root / 'cached')
+            notebook = json.loads(Path('levy_redshift_prediction-COSMO_SLICS.ipynb').read_text(encoding='utf-8'))
+            context = {}
+            with patch('alt_distributions_cosmo_slics.SETTINGS', settings), \
+                    patch.object(plt, 'show') as show, redirect_stdout(StringIO()) as output:
+                for cell in notebook['cells']:
+                    if cell['cell_type'] == 'code':
+                        source = ''.join(cell['source']).replace("plot_realisation = '00'", "plot_realisation = '0'")
+                        exec(source, context)
+            self.assertEqual(show.call_count, 3)
+            self.assertIn('Full-data constants', output.getvalue())
+            self.assertEqual(context['fold_constants'].shape, (5, 3))
+            self.assertEqual(set(context['predictions']), {item['key'] for item in items})
+            for item in items:
+                plane = item['plane']
+                prediction = context['predictions'][item['key']]
+                self.assertAlmostEqual(prediction['params'][0], plane['E'])
+                np.testing.assert_allclose(model.moments(prediction['params']), [0, plane['s']**2], atol=1e-10)
+                h, _ = binned_scores(plane['counts'], model.cdf(plane['edges'], prediction['params']))
+                self.assertAlmostEqual(prediction['H'], h)
 
 
 if __name__ == '__main__':

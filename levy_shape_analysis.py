@@ -131,6 +131,26 @@ def _subset(features, selection):
     return {k: v[selection] for k, v in features.items()}
 
 
+def fit_redshift_law_folds(features, target_m, groups):
+    """Calibrate the fixed s/E + redshift law with and without each cosmology.
+
+    NaN targets are excluded from calibration, but their cosmology still gets
+    a fold so its planes can be predicted and scored.
+    """
+    target_m, groups = np.asarray(target_m, dtype=float), np.asarray(groups)
+    if target_m.ndim != 1 or groups.shape != target_m.shape:
+        raise ValueError('Need one fitted m (or NaN) and cosmology per plane')
+    usable = ~np.isnan(target_m)
+    if np.unique(groups[usable]).size < 2:
+        raise ValueError('Need usable moment fits in at least two cosmologies')
+    terms = ('log(s/E)', 'log(z)')
+
+    def calibrate(mask):
+        return fit_law(_subset(features, mask), target_m[mask], groups[mask], terms)
+
+    return calibrate(usable), {group: calibrate(usable & (groups != group)) for group in np.unique(groups)}
+
+
 def _histogram_scores(items, m):
     model = Levy('levy', SETTINGS)
     H, chi = [], []
