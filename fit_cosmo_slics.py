@@ -114,6 +114,16 @@ def fit_free_lower_endpoint(edges, counts, fixed):
 
 # Variance-constrained fit, used by gev_cosmology_dependence-COSMO_SLICS.ipynb; run() does not call it.
 
+def gev_mean_factor(xi):
+    """(Mean(x) - nu) / sigma; NaN where the GEV mean is infinite (xi >= 1)."""
+    xi = np.asarray(xi, dtype=float)
+    small = np.abs(xi) < 1e-7
+    safe = np.where(small | (xi >= 1), 0.25, xi)
+    exact = np.expm1(gammaln(1 - safe)) / safe
+    series = np.euler_gamma + (np.pi**2 / 12 + np.euler_gamma**2 / 2) * xi
+    return np.where(xi >= 1, np.nan, np.where(small, series, exact))
+
+
 def gev_variance_factor(xi):
     """Var(x) / sigma**2 for a GEV with shape xi; NaN where the variance is infinite (xi >= 1/2)."""
     xi = np.asarray(xi, dtype=float)

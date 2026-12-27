@@ -282,10 +282,15 @@ class ClosureNotebookTests(unittest.TestCase):
                 np.testing.assert_allclose(line.get_ydata(), expected)
         for r, shape in zip(self.context['closure_records'], (-0.2, 0.2, 0.6, 1.1)):
             r['free'] = np.array([0., 0.08, shape])
-        with patch.object(plt, 'show'):
+        with patch.object(plt, 'show'), patch.object(
+                genextreme, '_stats', side_effect=ValueError('Legacy SciPy moment broadcast error')):
             exec(self.cells['closure-relationship-plots'], self.context)
         np.testing.assert_array_equal(self.context['mean_mask'], [True, True, True, False])
         np.testing.assert_array_equal(self.context['variance_mask'], [True, True, False, False])
+        np.testing.assert_allclose(self.context['free_mean'][:3],
+                                   [genextreme.mean(c, scale=0.08) for c in (0.2, -0.2, -0.6)])
+        np.testing.assert_allclose(self.context['free_variance'][:2],
+                                   genextreme.var([0.2, -0.2], scale=0.08))
         np.testing.assert_array_equal(self.context['endpoint_mask'], [False, True, True, True])
         np.testing.assert_allclose(self.context['predicted_variance'], first_order_std(0.1**2 * 0.04)**2)
         self.assertAlmostEqual(self.context['free_endpoint'][1], -0.08/0.2)
@@ -293,6 +298,7 @@ class ClosureNotebookTests(unittest.TestCase):
             r['free'] = np.array([0., 0.08, shape])
         with patch.object(plt, 'show'):
             exec(self.cells['closure-relationship-plots'], self.context)
+        self.assertAlmostEqual(self.context['free_mean'][0], 0.08 * np.euler_gamma)
         np.testing.assert_array_equal(self.context['endpoint_mask'], [False, False, False, True])
 
     def test_new_cells_skip_when_closure_scores_are_missing(self):
