@@ -3,7 +3,7 @@
 from itertools import combinations
 
 import numpy as np
-from scipy.optimize import brentq
+from scipy.optimize import brentq, minimize_scalar
 from scipy.special import expit, gammaln, logit
 
 from explore_gev_cosmology import growth_today, linear_sigma1
@@ -19,14 +19,12 @@ def _mean_shape(ratio):
     return brentq(residual, 0, np.nextafter(0.5, 0), xtol=np.nextafter(0., 1.))
 
 
-def zero_mean_parameters(K, variance_kappa):
-    """Predict (nu, sigma, xi) from the empty beam and first-order variance, without fitting or clipping."""
-    K, variance = np.atleast_1d(np.asarray(K, dtype=float)), np.atleast_1d(np.asarray(variance_kappa, dtype=float))
-    if (K.ndim != 1 or variance.shape != K.shape or not np.isfinite(K).all()
-            or not np.isfinite(variance).all() or np.any(K <= 0) or np.any(variance <= 0)):
-        raise ValueError('Need matching arrays of positive finite K and convergence variance')
-    endpoint = 5 * np.log1p(K) / np.log(10)
-    std = first_order_std(variance)
+def _zero_mean_from_distance(endpoint, std):
+    endpoint = np.atleast_1d(np.asarray(endpoint, dtype=float))
+    std = np.atleast_1d(np.asarray(std, dtype=float))
+    if (endpoint.ndim != 1 or std.shape != endpoint.shape or not np.isfinite(endpoint).all()
+            or not np.isfinite(std).all() or np.any(endpoint <= 0) or np.any(std <= 0)):
+        raise ValueError('Need matching arrays of positive finite endpoint distances and standard deviations')
     xi = np.array([_mean_shape(ratio) for ratio in std / endpoint])
     if np.any((xi <= 0) | (xi >= 0.5)):
         raise ValueError('Zero-mean shape cannot be resolved within 0 < xi < 1/2')
@@ -34,6 +32,64 @@ def zero_mean_parameters(K, variance_kappa):
     sigma = xi * endpoint * np.exp(log_inverse_gamma)
     nu = endpoint * np.expm1(log_inverse_gamma)
     return np.column_stack((nu, sigma, xi))
+
+
+def zero_mean_parameters(K, variance_kappa):
+    """Predict (nu, sigma, xi) from the empty beam and first-order variance, without fitting or clipping."""
+    K, variance = np.atleast_1d(np.asarray(K, dtype=float)), np.atleast_1d(np.asarray(variance_kappa, dtype=float))
+    if (K.ndim != 1 or variance.shape != K.shape or not np.isfinite(K).all()
+            or not np.isfinite(variance).all() or np.any(K <= 0) or np.any(variance <= 0)):
+        raise ValueError('Need matching arrays of positive finite K and convergence variance')
+    return _zero_mean_from_distance(5 * np.log1p(K) / np.log(10), first_order_std(variance))
+
+
+def fit_relaxed_endpoint(edges, counts, endpoint, std, *, ratio_bounds=(0.2, 5.), grid_size=61):
+    """Fit the positive endpoint distance with mean zero and std fixed; score all bins by Hellinger distance."""
+    edges, counts = np.asarray(edges, dtype=float), np.asarray(counts, dtype=float)
+    if (edges.ndim != 1 or counts.shape != (edges.size - 1,) or edges[0] != -np.inf
+            or edges[-1] != np.inf or not np.isfinite(edges[1:-1]).all()
+            or np.any(np.diff(edges) <= 0) or not np.isfinite(counts).all()
+            or np.any(counts < 0) or counts.sum() <= 0):
+        raise ValueError('Expected increasing bin edges from -inf to inf and finite non-negative counts')
+    if not (np.isfinite(endpoint) and endpoint > 0 and np.isfinite(std) and std > 0):
+        raise ValueError('Expected a positive finite empty-beam distance and standard deviation')
+    low, high = ratio_bounds
+    if not (np.isfinite(low) and np.isfinite(high) and 0 < low < 1 < high and grid_size >= 3):
+        raise ValueError('Endpoint ratio bounds must be finite and straddle 1; use at least 3 grid points')
+
+    log_ratios = np.unique(np.r_[np.linspace(np.log(low), np.log(high), grid_size), 0.])
+    distances = endpoint * np.exp(log_ratios)
+    parameters = _zero_mean_from_distance(distances, np.full(distances.shape, std))
+
+    def score_parameters(params):
+        with np.errstate(over='ignore', under='ignore'):
+            cdf = gev_cdf(edges, *params)
+        if not np.isfinite(cdf).all():
+            raise ValueError('Non-finite model CDF during endpoint fitting')
+        return binned_scores(counts, cdf)[0]
+
+    scores = np.array([score_parameters(p) for p in parameters])
+
+    def objective(log_ratio):
+        params = _zero_mean_from_distance([endpoint * np.exp(log_ratio)], [std])[0]
+        return score_parameters(params)
+
+    candidates = [(score, log_ratio) for score, log_ratio in zip(scores, log_ratios)]
+    for i in range(1, len(scores) - 1):
+        if scores[i] <= scores[i - 1] and scores[i] <= scores[i + 1] and (
+                scores[i] < scores[i - 1] or scores[i] < scores[i + 1]):
+            fit = minimize_scalar(objective, bounds=(log_ratios[i - 1], log_ratios[i + 1]),
+                                  method='bounded', options={'xatol': 1e-10})
+            if not fit.success:
+                raise RuntimeError(f'Endpoint minimization failed: {fit.message}')
+            candidates.append((fit.fun, fit.x))
+    score, best_log_ratio = min(candidates, key=lambda item: item[0])
+    distance = endpoint * np.exp(best_log_ratio)
+    best_parameters = _zero_mean_from_distance([distance], [std])[0]
+    return dict(parameters=best_parameters, endpoint=-distance, H=score,
+                at_bound=np.isclose(best_log_ratio, log_ratios[0], atol=1e-7, rtol=0)
+                or np.isclose(best_log_ratio, log_ratios[-1], atol=1e-7, rtol=0),
+                ratios=np.exp(log_ratios), profile_H=scores)
 
 
 def theory_features(rows, mean_kappa=0., include_sigma1=False):

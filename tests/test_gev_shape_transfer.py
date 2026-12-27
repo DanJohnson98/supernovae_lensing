@@ -13,9 +13,11 @@ from scipy.stats import genextreme
 
 matplotlib.use('Agg')
 from matplotlib import pyplot as plt
+from matplotlib.colors import Normalize
 
 from fit_cosmo_slics import binned_scores, first_order_std, gev_cdf, sigma_from_std
-from gev_shape_transfer import predict_cosmology, predict_shapes, validate_shapes, zero_mean_parameters
+from gev_shape_transfer import (fit_relaxed_endpoint, predict_cosmology, predict_shapes,
+                                validate_shapes, zero_mean_parameters)
 from transfer_cosmo_slics import default_settings
 
 
@@ -101,6 +103,30 @@ class ShapeTransferTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'positive finite'):
             zero_mean_parameters([0, 0.1], variance)
 
+    def test_relaxed_endpoint_recovers_known_pdf_and_reports_bounds(self):
+        baseline, truth, std = 0.25, 0.15, 0.06
+        K = np.expm1(truth * np.log(10) / 5)
+        variance_kappa = (std * np.log(10) / 5)**2
+        nu, sigma, xi = zero_mean_parameters(K, variance_kappa)[0]
+        inner = genextreme.ppf(np.arange(1, 40)/40, -xi, loc=nu, scale=sigma)
+        edges = np.r_[-np.inf, inner, np.inf]
+        counts = np.full(40, 1000.)
+        fit = fit_relaxed_endpoint(edges, counts, baseline, std)
+        self.assertAlmostEqual(fit['endpoint'], -truth, places=6)
+        self.assertLess(fit['H'], 1e-7)
+        self.assertFalse(fit['at_bound'])
+        fitted_nu, fitted_sigma, fitted_xi = fit['parameters']
+        self.assertAlmostEqual(genextreme.mean(-fitted_xi, loc=fitted_nu, scale=fitted_sigma), 0)
+        self.assertAlmostEqual(genextreme.std(-fitted_xi, scale=fitted_sigma), std)
+        self.assertAlmostEqual(fitted_nu - fitted_sigma/fitted_xi, fit['endpoint'])
+        self.assertIn(1., fit['ratios'])
+        self.assertLess(fit['H'], fit['profile_H'][fit['ratios'] == 1][0])
+        bounded = fit_relaxed_endpoint(edges, counts, baseline, std, ratio_bounds=(0.8, 2.))
+        self.assertTrue(bounded['at_bound'])
+        self.assertAlmostEqual(bounded['endpoint'], -baseline * 0.8)
+        with self.assertRaisesRegex(ValueError, 'straddle 1'):
+            fit_relaxed_endpoint(edges, counts, baseline, std, ratio_bounds=(1., 2.))
+
     def test_new_cosmology_uses_theory_only_and_converts_amplitude(self):
         # The pivots are inside the training ranges, even if no training row has L^2 = 0.
         row = dict(self.rows[2], redshift=1., K=0.1, variance_eta=0.1)
@@ -155,13 +181,14 @@ class ClosureNotebookTests(unittest.TestCase):
                     writer.writerows((index, row['redshift'], row['lens_redshift'], value) for value in -values)
         theory_path = root / 'theory.csv'
         theory_path.touch()
-        self.context = dict(csv=csv, np=np, plt=plt, genextreme=genextreme,
+        self.context = dict(csv=csv, np=np, plt=plt, Normalize=Normalize, genextreme=genextreme,
                             gev_cdf=gev_cdf, binned_scores=binned_scores, data_dir=root,
                             histogram_path=hist_path, theory_path=theory_path, fit_rows=fit_rows,
                             z=np.array(redshifts), in_range=np.array(redshifts) >= 0.3,
                             K=np.full(6, 0.1), v_eta=np.full(6, 0.04),
                             empty_beam=np.full(6, 5*np.log1p(0.1)/np.log(10)),
-                            nu=np.full(6, free[0]), sigma=np.full(6, free[1]), xi=np.full(6, free[2]))
+                            nu=np.full(6, free[0]), sigma=np.full(6, free[1]), xi=np.full(6, free[2]),
+                            minimum_abs_xi=1e-3)
         source = self.cells['xi-only-fit']
         reader = source[source.index('def read_histograms'):source.index("if score_metric not in")]
         exec(reader, self.context)
@@ -216,3 +243,61 @@ class ClosureNotebookTests(unittest.TestCase):
             "closure_input = 'saved'", "closure_input = 'csv'")
         exec(source, self.context)
         self.assertEqual(len(self.context['closure_records']), 4)
+
+    def test_relaxed_comparison_and_constraint_plot_cover_selected_planes(self):
+        exec(self.cells['closure-histogram-scores'], self.context)
+        exec(self.cells['relaxed-endpoint-fit'], self.context)
+        records = self.context['relaxed_records']
+        self.assertEqual({r['key'] for r in records}, {('00', 1), ('00', 2), ('01', 1), ('01', 2)})
+        for r in records:
+            self.assertLessEqual(r['relaxed_H'], r['predicted_H'] + 1e-9)
+            loc, scale, shape = r['relaxed']
+            self.assertAlmostEqual(loc - scale/shape, r['relaxed_endpoint'])
+            self.assertAlmostEqual(genextreme.mean(-shape, loc=loc, scale=scale), 0)
+            self.assertAlmostEqual(genextreme.std(-shape, scale=scale),
+                                   first_order_std(0.1**2 * 0.04))
+        figures, seen = [], set()
+
+        def capture_figures():
+            for number in plt.get_fignums():
+                if number not in seen:
+                    figures.append(plt.figure(number))
+                    seen.add(number)
+
+        source = (self.cells['relaxed-endpoint-plots']
+                  .replace("relaxed_realisation = '00'", 'relaxed_realisation = None')
+                  .replace('relaxed_columns = 4', 'relaxed_columns = 1')
+                  .replace('relaxed_panels_per_page = 12', 'relaxed_panels_per_page = 1'))
+        with patch.object(plt, 'show', side_effect=capture_figures):
+            exec(source, self.context)
+        self.assertEqual(len(figures), 1 + 2 * len(records))
+        ordered = sorted(records, key=lambda r: (r['key'][0], r['z']))
+        for figure, r in zip(figures[1::2], ordered):
+            lines = {line.get_label(): line for line in figure.axes[0].lines}
+            for label in ('free', 'predicted', 'relaxed'):
+                loc, scale, shape = r[label]
+                line = lines[label]
+                with np.errstate(over='ignore', under='ignore'):
+                    expected = genextreme.pdf(line.get_xdata(), -shape, loc=loc, scale=scale)
+                np.testing.assert_allclose(line.get_ydata(), expected)
+        for r, shape in zip(self.context['closure_records'], (-0.2, 0.2, 0.6, 1.1)):
+            r['free'] = np.array([0., 0.08, shape])
+        with patch.object(plt, 'show'):
+            exec(self.cells['closure-relationship-plots'], self.context)
+        np.testing.assert_array_equal(self.context['mean_mask'], [True, True, True, False])
+        np.testing.assert_array_equal(self.context['variance_mask'], [True, True, False, False])
+        np.testing.assert_array_equal(self.context['endpoint_mask'], [False, True, True, True])
+        np.testing.assert_allclose(self.context['predicted_variance'], first_order_std(0.1**2 * 0.04)**2)
+        self.assertAlmostEqual(self.context['free_endpoint'][1], -0.08/0.2)
+        for r, shape in zip(self.context['closure_records'], (0., 0.0001, -0.1, 0.001)):
+            r['free'] = np.array([0., 0.08, shape])
+        with patch.object(plt, 'show'):
+            exec(self.cells['closure-relationship-plots'], self.context)
+        np.testing.assert_array_equal(self.context['endpoint_mask'], [False, False, False, True])
+
+    def test_new_cells_skip_when_closure_scores_are_missing(self):
+        self.context['closure_records'] = []
+        exec(self.cells['relaxed-endpoint-fit'], self.context)
+        exec(self.cells['relaxed-endpoint-plots'], self.context)
+        exec(self.cells['closure-relationship-plots'], self.context)
+        self.assertEqual(self.context['relaxed_records'], [])
