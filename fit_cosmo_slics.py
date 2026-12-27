@@ -88,6 +88,30 @@ def fit_histogram(delta_mus, endpoint, bins, *, constrained=False):
     return result, edges, counts
 
 
+def fit_free_lower_endpoint(edges, counts, fixed):
+    """Free the endpoint of a fixed-endpoint fit, retaining the positive-shape GEV family."""
+    edges, counts = np.asarray(edges, dtype=float), np.asarray(counts, dtype=float)
+    observed = np.sqrt(counts / counts.sum())
+    loc, scale, shape = (fixed[name] for name in fit_names)
+    scaled_edges = (edges - loc) / scale
+    min_shape = 1e-8
+
+    def residuals(params):
+        offset, log_scale, xi = params
+        return np.sqrt(np.maximum(np.diff(gev_cdf(scaled_edges, offset, np.exp(log_scale), xi)), 0)) - observed
+
+    start = [0., 0., max(shape, min_shape)]
+    fit = best_fit(residuals, [start, [0., 0., 0.05], [0., 0., 0.3]],
+                   ([-np.inf, -30., min_shape], [np.inf, 30., np.inf]))
+    params = (loc + scale * fit.x[0], scale * np.exp(fit.x[1]), fit.x[2])
+    H = binned_scores(counts, gev_cdf(edges, *params))[0]
+    fixed_params = (loc, scale, shape)
+    fixed_H = binned_scores(counts, gev_cdf(edges, *fixed_params))[0]
+    if fixed_H < H:
+        return fixed_params, fixed_H, shape <= min_shape
+    return params, H, bool(fit.active_mask.any())
+
+
 # Variance-constrained fit, used by gev_cosmology_dependence-COSMO_SLICS.ipynb; run() does not call it.
 
 def gev_variance_factor(xi):

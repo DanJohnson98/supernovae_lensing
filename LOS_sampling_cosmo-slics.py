@@ -13,11 +13,12 @@ from multiprocessing import Pool, cpu_count
 
 import matplotlib.pyplot as plt
 from convert_cosmo_slics_to_csv import default_z_planes_dir, load_source_redshifts
+from cosmo_slics_maps import default_maps_dir, delta_mu, invalid_kappa, load_convergence_map, native_map_pixels
 
 ################################################ Settings ###############################################################
 
 num_samples = 100000 # number of lines of sight per supernova
-path_data = '/home/masse/johnson/data/johnson/cosmo-SLICS/'
+path_data = default_maps_dir
 
 
 # names of the subfolders (different cosmological parameter realisations)
@@ -30,8 +31,7 @@ realisations = [
 # redshift lists file
 redshift_data_path = 'Data/COSMO-SLICS/COSMO-SLICS_redshifts.csv'
 
-# map size
-npix = 7745
+npix = native_map_pixels
 
 ###################################### Load redshift lists ############################################################
 
@@ -54,24 +54,11 @@ def get_redshift_strings_from_row(all_redshifts, row_index):
 def process_redshift(z_index, z_names, realisation_index):
     """Load and process a single redshift map."""
     z_name = z_names[z_index]
-    filename = f'{realisations[realisation_index]}/{z_name}kappa_weight.dat_LOS_cone1'
-    fname1 = os.path.join(path_data, filename)
-    
-    
     try:
-        with open(fname1, 'rb') as f1:
-            data_bin = np.fromfile(f1, dtype=np.float32)
-            map = np.reshape(data_bin, [npix, npix])
-    
-    
-        map *= 64.0
-        kappa = map.flatten()
-        kappa = kappa[kappa > -1e25] # Mask invalid pixels
-    
-        return kappa
-    
-    except (OSError, ValueError) as e:
-        raise RuntimeError(f"Failed to load {fname1}") from e
+        kappa = load_convergence_map(Path(path_data), realisations[realisation_index], z_name, pixels=npix).ravel()
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f'Failed to load {realisations[realisation_index]} lens {z_name}: {exc}') from exc
+    return kappa[kappa > invalid_kappa]
 
 
 def run_all_redshifts(z_names, realisation_index):
@@ -85,12 +72,6 @@ def run_all_redshifts(z_names, realisation_index):
     return results
 
 ################################################ Δμ computation ########################################################
-
-
-def delta_mu(kappas):
-    kappas = np.asarray(kappas)
-    A = (1 - kappas)**(-2)
-    return -2.5 * np.log10(A)
 
 
 def process_delta_mu(z_index, kappa_maps, z_names, source_redshifts, num_samples, seed=None):
