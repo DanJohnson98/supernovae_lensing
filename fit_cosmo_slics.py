@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 from scipy.interpolate import LinearNDInterpolator, interp1d
+from scipy.special import gamma, gammaln, zeta
 from scipy.stats import genextreme, invweibull
 
 from convert_cosmo_slics_to_csv import default_z_planes_dir, load_all_redshifts, load_source_redshifts, realisations
@@ -84,6 +85,78 @@ def fit_histogram(delta_mus, endpoint, bins, *, constrained=False):
                   n_at_or_above_endpoint=n_at_or_above_endpoint,
                   gev_hellinger=np.sqrt(gev.cost), gev_at_bound=bool(gev.active_mask.any()))
     return result, edges, counts
+
+
+# Variance-constrained fit, used by gev_cosmology_dependence-COSMO_SLICS.ipynb; run() does not call it.
+
+def gev_variance_factor(xi):
+    """Var(x) / sigma**2 for a GEV with shape xi; NaN where the variance is infinite (xi >= 1/2)."""
+    xi = np.asarray(xi, dtype=float)
+    small = np.abs(xi) < 1e-4
+    safe = np.where(small | (xi >= 0.5), 0.25, xi)
+    exact = gamma(1 - safe)**2 * np.expm1(gammaln(1 - 2 * safe) - 2 * gammaln(1 - safe)) / safe**2
+    # The exact form cancels badly near xi = 0, so use its first-order expansion there.
+    series = np.pi**2 / 6 + (np.pi**2 / 3 * np.euler_gamma + 2 * zeta(3, 1)) * xi
+    return np.where(xi >= 0.5, np.nan, np.where(small, series, exact))
+
+
+def first_order_std(variance_kappa, mean_kappa=0.0):
+    """Standard deviation of delta_mu = 5 log10(1 - kappa), propagated to first order from Var(kappa)."""
+    return 5 / np.log(10) * np.sqrt(variance_kappa) / np.abs(1 - mean_kappa)
+
+
+def sigma_from_std(std, xi):
+    """GEV scale sigma for which a GEV with shape xi has standard deviation std."""
+    return std / np.sqrt(gev_variance_factor(xi))
+
+
+def binned_scores(counts, cdf):
+    """Hellinger distance and Pearson chi-squared of bin counts against a model CDF at the bin edges."""
+    counts = np.asarray(counts, dtype=float)
+    cdf = np.asarray(cdf, dtype=float)
+    if counts.ndim != 1 or cdf.shape != (counts.size + 1,) or counts.sum() <= 0 or np.any(counts < 0):
+        raise ValueError('Expected non-negative bin counts and one more CDF value than bins')
+    probability = np.maximum(np.diff(cdf), 0)
+    expected = counts.sum() * probability
+    hellinger = np.sqrt(0.5 * np.sum((np.sqrt(probability) - np.sqrt(counts / counts.sum()))**2))
+    with np.errstate(divide='ignore', invalid='ignore'):
+        terms = np.where(expected > 0, (counts - expected)**2 / expected, np.where(counts > 0, np.inf, 0))
+    return hellinger, terms.sum()
+
+
+def fit_xi_only(edges, counts, endpoint, std):
+    """Fit only xi to a saved histogram in x = -delta_mu, with nu and sigma predicted.
+
+    The empty beam is the lower endpoint of x, so nu = -endpoint + sigma / xi, and sigma is the scale at which
+    the GEV has standard deviation std. The first needs xi > 0 and the second xi < 1/2.
+    """
+    edges, counts = np.asarray(edges, dtype=float), np.asarray(counts, dtype=float)
+    if (edges.ndim != 1 or counts.shape != (edges.size - 1,) or edges[0] != -np.inf or edges[-1] != np.inf
+            or np.any(np.diff(edges) <= 0) or np.any(counts < 0) or counts.sum() <= 0):
+        raise ValueError('Expected increasing bin edges from -inf to inf and one non-negative count per bin')
+    if not (np.isfinite(endpoint) and np.isfinite(std) and std > 0):
+        raise ValueError('Expected a finite empty-beam endpoint and a positive finite standard deviation')
+    observed = np.sqrt(counts / counts.sum())
+
+    def residuals(params):
+        xi = params[0]
+        sigma = sigma_from_std(std, xi)
+        # With the lower endpoint fixed at the empty beam, the GEV is an inverse Weibull.
+        with np.errstate(over='ignore', divide='ignore', invalid='ignore'):
+            cdf = invweibull.cdf(edges + endpoint, 1 / xi, scale=sigma / xi)
+        return np.sqrt(np.maximum(np.diff(cdf), 0)) - observed
+
+    # The basin in xi is narrow for small xi, so start from the shape whose median matches the histogram's.
+    low, high = 1e-3, 0.499
+    median = np.interp(0.5, np.cumsum(counts)[:-1] / counts.sum(), edges[1:-1])
+    grid = np.geomspace(low, high, 2000)
+    model_median = -endpoint + sigma_from_std(std, grid) / grid * np.log(2)**-grid
+    fit = best_fit(residuals, [[grid[np.argmin(np.abs(model_median - median))]]], ([low], [high]))
+    xi = float(fit.x[0])
+    sigma = float(sigma_from_std(std, xi))
+    return dict(gev_nu=-endpoint + sigma / xi, gev_sigma=sigma, gev_xi=xi, delta_mu_empty=endpoint,
+                n_samples=counts.sum(), gev_hellinger=np.sqrt(fit.cost),
+                gev_at_bound=bool(fit.active_mask.any()))
 
 
 def make_interpolator(rows, *, constrained=False):
