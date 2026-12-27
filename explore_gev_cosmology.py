@@ -8,7 +8,6 @@ import argparse
 import csv
 from pathlib import Path
 
-import camb
 import matplotlib.pyplot as plt
 import numpy as np
 from scipy.integrate import solve_ivp
@@ -32,6 +31,8 @@ def growth_today(om, w):
 
 def linear_sigma1(om, h, w, sigma8):
     """Linear top-hat RMS at 1 Mpc/h today, using the table's normalization."""
+    import camb
+
     pars = camb.CAMBparams()
     pars.set_cosmology(H0=100 * h, ombh2=0.0473 * h**2, omch2=(om - 0.0473) * h**2,
                        omk=0, mnu=0)

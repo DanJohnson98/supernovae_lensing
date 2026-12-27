@@ -19,6 +19,7 @@ fit_names = ('gev_nu', 'gev_sigma', 'gev_xi')
 output_name = 'magnitude_fits_gev_negated_source_z'
 constrained_output_name = 'magnitude_fits_gev_negated_constrained_source_z'
 fit_variable = 'negative_delta_mu'
+variance_xi_bounds = (1e-3, 0.499)
 
 
 def gev_cdf(x, nu, sigma, xi):
@@ -119,7 +120,7 @@ def binned_scores(counts, cdf):
     probability = np.maximum(np.diff(cdf), 0)
     expected = counts.sum() * probability
     hellinger = np.sqrt(0.5 * np.sum((np.sqrt(probability) - np.sqrt(counts / counts.sum()))**2))
-    with np.errstate(divide='ignore', invalid='ignore'):
+    with np.errstate(divide='ignore', invalid='ignore', over='ignore'):
         terms = np.where(expected > 0, (counts - expected)**2 / expected, np.where(counts > 0, np.inf, 0))
     return hellinger, terms.sum()
 
@@ -147,7 +148,7 @@ def fit_xi_only(edges, counts, endpoint, std):
         return np.sqrt(np.maximum(np.diff(cdf), 0)) - observed
 
     # The basin in xi is narrow for small xi, so start from the shape whose median matches the histogram's.
-    low, high = 1e-3, 0.499
+    low, high = variance_xi_bounds
     median = np.interp(0.5, np.cumsum(counts)[:-1] / counts.sum(), edges[1:-1])
     grid = np.geomspace(low, high, 2000)
     model_median = -endpoint + sigma_from_std(std, grid) / grid * np.log(2)**-grid
