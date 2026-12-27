@@ -108,12 +108,13 @@ def analyse_plane(kappa, factors, samples, repeats, seed, bins, min_xi, theory):
                        H_fixed=fixed_H, H_lower_free=lower_H, endpoint_penalty=fixed_H-lower_H)
 
 
-def plot_results(rows, output_dir):
-    import matplotlib
-    matplotlib.use('Agg')
+def make_resolution_figures(rows):
+    """Create the resolution plots without saving or closing them."""
     from matplotlib import pyplot as plt
     from matplotlib.colors import Normalize
 
+    if not rows:
+        raise ValueError('No resolution results to plot')
     blocks = sorted({row['block'] for row in rows})
     groups = {}
     for row in rows:
@@ -126,6 +127,7 @@ def plot_results(rows, output_dir):
     z_all = [r['redshift'] for r in records.values()]
     norm = Normalize(min(z_all), max(z_all))
     mappable = plt.cm.ScalarMappable(norm=norm, cmap='viridis')
+    figures = {}
 
     for filename, prediction, fitted, title in (
             ('endpoint_comparison.png', 'endpoint_pred', 'endpoint_free', 'Lower endpoint (mag)'),
@@ -152,8 +154,7 @@ def plot_results(rows, output_dir):
         fig.supxlabel(f'Predicted {title.lower()}')
         fig.supylabel(f'Fitted {title.lower()}' if fitted == 'endpoint_free' else f'Measured {title.lower()}')
         fig.colorbar(mappable, ax=list(axes.flat), label='Source redshift')
-        fig.savefig(output_dir / filename, dpi=150)
-        plt.close(fig)
+        figures[filename] = fig
 
     angular = [records[(*planes[0], block)]['pixel_arcsec'] for block in blocks]
     fig, axs = plt.subplots(2, 2, figsize=(12, 8), layout='constrained')
@@ -197,8 +198,20 @@ def plot_results(rows, output_dir):
         ax.legend(fontsize='small')
     axs[0, 0].axhline(0, color='0.5', linestyle='--')
     fig.suptitle('Resolution sweep: median and 16th–84th percentiles across source planes')
-    fig.savefig(output_dir / 'resolution_trends.png', dpi=150)
-    plt.close(fig)
+    figures['resolution_trends.png'] = fig
+    return figures
+
+
+def plot_results(rows, output_dir):
+    from matplotlib import pyplot as plt
+
+    figures = make_resolution_figures(rows)
+    try:
+        for filename, fig in figures.items():
+            fig.savefig(output_dir / filename, dpi=150)
+    finally:
+        for fig in figures.values():
+            plt.close(fig)
 
 
 def run(args):

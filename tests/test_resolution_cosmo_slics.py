@@ -1,4 +1,5 @@
 import csv
+import json
 import tempfile
 import unittest
 from argparse import Namespace
@@ -91,3 +92,21 @@ class ResolutionSweepTests(unittest.TestCase):
             for folder in (output, output / '00', output / 'FID'):
                 for filename in ('variance_comparison.png', 'endpoint_comparison.png', 'resolution_trends.png'):
                     self.assertGreater((folder / filename).stat().st_size, 1000)
+
+            notebook_path = Path(__file__).resolve().parent.parent / 'gev_cosmology_dependence-COSMO_SLICS.ipynb'
+            notebook = json.loads(notebook_path.read_text(encoding='utf-8'))
+            cell = next(cell for cell in notebook['cells'] if cell.get('id') == 'resolution-sweep-plots')
+            code = ''.join(cell['source']).replace(
+                "Path('Data', 'COSMO-SLICS', 'resolution_study')", f"Path({str(output)!r})")
+            for selection, expected in [('None', {'00', 'FID'}), ("['FID']", {'FID'})]:
+                namespace = {}
+                selected_code = code.replace('resolution_cosmologies = None', f'resolution_cosmologies = {selection}')
+                with patch('IPython.display.display') as display:
+                    exec(compile(selected_code, str(notebook_path), 'exec'), namespace)
+                self.assertEqual({row['realisation'] for row in namespace['resolution_rows']}, expected)
+                self.assertEqual(display.call_count, 3)
+
+            with patch('pathlib.Path.is_file', autospec=True) as is_file:
+                is_file.side_effect = lambda path: path.name == 'settings.json'
+                with self.assertRaisesRegex(FileNotFoundError, 'Missing completed per-cosmology CSVs'):
+                    exec(compile(code, str(notebook_path), 'exec'), {})
