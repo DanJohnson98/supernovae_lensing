@@ -27,8 +27,8 @@ from pathlib import Path
 import numpy as np
 from scipy.integrate import IntegrationWarning, quad
 from scipy.optimize import brentq, least_squares
-from scipy.special import gammainc, gammaincc, gammaln, log_ndtr
-from scipy.stats import genextreme
+from scipy.special import gammainc, gammaincc, gammaln, kve, log_ndtr
+from scipy.stats import genextreme, geninvgauss
 
 from fit_cosmo_slics import binned_scores, first_order_std, gev_cdf, gev_mean_factor, gev_variance_factor, output_name
 from fit_cosmo_slics_old import best_fit
@@ -39,9 +39,9 @@ from gev_shape_transfer import _zero_mean_from_distance, zero_mean_parameters
 # Edit these defaults before running the script or submitting the Slurm job.
 SETTINGS = dict(
     models=('gev', 'shifted_gamma', 'shifted_lognormal', 'kappa_lognormal',
-            'transformed_lognormal', 'levy', 'magnification_levy'),
+            'transformed_lognormal', 'levy', 'magnification_levy', 'gig'),
     forms=('free', 'endpoint', 'moments', 'predicted'),
-    # Exponential bright-tail rate lambda of the transformed lognormal, p(x) ~ exp(-lambda x):
+    # Tail rate lambda for the transformed lognormal and predicted GIG (GIG also has a power-law factor):
     # 4 ln10/5 = 1.842 (source-plane point sources), 2 ln10/5 = 0.921 (image plane), ln10/5 = 0.461 (shear-free).
     tail_rate=4 * np.log(10) / 5,
     min_z=0.3,
@@ -54,7 +54,8 @@ SETTINGS = dict(
 forms = ('free', 'endpoint', 'moments', 'predicted')
 labels = dict(gev='GEV', shifted_gamma='Shifted gamma', shifted_lognormal='Shifted lognormal',
               kappa_lognormal='Reduced-convergence lognormal', transformed_lognormal='Transformed lognormal',
-              levy='Generalised Levy', magnification_levy='Magnification Levy (n=3)')
+              levy='Generalised Levy', magnification_levy='Magnification Levy (n=3)',
+              gig='Generalised inverse Gaussian')
 # Settings that change the scores; the cache is reused only if these match.
 result_keys = ('models', 'forms', 'tail_rate', 'min_z', 'realisations', 'data_dir')
 row_names = ('realisation', 'redshift_index', 'z', 'E', 's', 'K', 'v_eta', 'model', 'form', 'n_fit', 'status',
@@ -314,6 +315,74 @@ class Levy(Model):
         return np.exp(log_mean) - D, np.exp(2 * log_mean) * ratio
 
 
+class GeneralisedInverseGaussian(Model):
+    """N=x+D has density proportional to N**(p-1) exp(-(a/N+b*N)/2).
+
+    Parameters are D, p, omega=sqrt(a*b), and scale=sqrt(a/b), matching
+    scipy.stats.geninvgauss. Its exponential tail rate is omega/(2*scale).
+    """
+    names = ('D', 'p', 'omega', 'scale')
+    transforms = ('log', 'lin', 'log', 'log')
+
+    def _cdf_N(self, N, p):
+        return geninvgauss.cdf(N, p[1], p[2], scale=p[3])
+
+    def sf(self, x, p):
+        N = np.asarray(x, dtype=float) + p[0]
+        out = np.ones_like(N)
+        positive = N > 0
+        out[positive] = geninvgauss.sf(N[positive], p[1], p[2], scale=p[3])
+        return out
+
+    def pdf(self, x, p):
+        return geninvgauss.pdf(np.asarray(x) + p[0], p[1], p[2], scale=p[3])
+
+    def moments(self, p):
+        D, shape, omega, scale = p
+        with np.errstate(over='ignore', invalid='ignore', divide='ignore'):
+            k = kve(np.array([shape, shape + 1, shape + 2]), omega)
+            log_ratio = np.log(k[1:]) - np.log(k[0])
+            mean_N = scale * np.exp(log_ratio[0])
+            var = mean_N**2 * np.expm1(log_ratio[1] - 2 * log_ratio[0])
+        return mean_N - D, var
+
+    def from_moments(self, D, mean, sd):
+        # An inverse Gaussian start: shape -1/2, a=mean_N**3/sd**2,
+        # b=mean_N/sd**2. It matches the desired mean and variance.
+        mu = D + mean
+        omega = (mu / sd)**2
+        return np.array([D, -0.5, omega, mu])
+
+    def predict(self, plane):
+        D, sd, rate = plane['E'], plane['s'], self.settings['tail_rate']
+        if not (D > 0 and sd > 0 and rate > 0):
+            raise ValueError('GIG prediction requires positive endpoint, standard deviation and tail rate')
+
+        def parameters(t):
+            # a = D*exp(t[1]), b = 2*rate; scale=sqrt(a/b).
+            a = D * np.exp(t[1])
+            return np.array([D, t[0], np.sqrt(a * 2 * rate), np.sqrt(a / (2 * rate))])
+
+        def residual(t):
+            mean, variance = self.moments(parameters(t))
+            if not np.isfinite(mean) or not np.isfinite(variance) or variance <= 0 or mean + D <= 0:
+                return np.array([1e3, 1e3])
+            return np.array([np.log((mean + D) / D), np.log(variance / sd**2)])
+
+        start_a = np.clip(np.log((D / sd)**2), -9, 9)
+        starts = [(-0.5, start_a), (-min(2 + (D / sd)**2, 180), start_a), (2., start_a)]
+        solutions = []
+        for start in starts:
+            fit = least_squares(residual, start, bounds=([-200., -10.], [200., 10.]), max_nfev=300,
+                                xtol=1e-11, ftol=1e-11, gtol=1e-11)
+            if fit.success and np.max(np.abs(fit.fun)) < 1e-6 and not fit.active_mask.any():
+                if not any(np.linalg.norm(fit.x - other) < 1e-4 for other in solutions):
+                    solutions.append(fit.x)
+        if not solutions:
+            raise RuntimeError('No GIG moment solution found within the numerical search bounds')
+        return parameters(solutions[0]), len(solutions)
+
+
 class MagnificationLevy(Model):
     """Levy with n = 3 in Y = A - A_min, A = 10^(0.4 x), A_min = 10^(-0.4 D) = (1 + K')^-2."""
     names = ('D', 'a', 'm')
@@ -367,7 +436,7 @@ class MagnificationLevy(Model):
 
 model_classes = dict(gev=GEV, shifted_gamma=ShiftedGamma, shifted_lognormal=ShiftedLognormal,
                      kappa_lognormal=KappaLognormal, transformed_lognormal=TransformedLognormal,
-                     levy=Levy, magnification_levy=MagnificationLevy)
+                     levy=Levy, magnification_levy=MagnificationLevy, gig=GeneralisedInverseGaussian)
 
 
 def make_models(settings=SETTINGS):
@@ -439,6 +508,9 @@ def _fit(model, plane, form):
         bounds = (low, -low)
         if form == 'free' and not isinstance(model, GEV):  # Keep the endpoint within 1/20 to 20 empty beams.
             bounds[0][0], bounds[1][0] = np.log(E / 20), np.log(20 * E)
+        if isinstance(model, GeneralisedInverseGaussian):
+            # Keep the Bessel functions and numerical CDF in their practical range.
+            bounds[0][-3:], bounds[1][-3:] = [-200., -9., -15.], [200., 8., 10.]
 
     starts = [np.clip(t, np.array(bounds[0]) + 1e-9, np.array(bounds[1]) - 1e-9)
               for t in starts if np.isfinite(t).all()]
@@ -467,6 +539,10 @@ def score_plane(plane, settings=SETTINGS):
                 if not np.isfinite(p).all():
                     raise RuntimeError('Non-finite parameters')
                 cdf = model.cdf(plane['edges'], p)
+                if (not np.isfinite(cdf).all() or np.any(np.diff(cdf) < -1e-8)
+                        or np.any(cdf < -1e-8) or np.any(cdf > 1 + 1e-8)
+                        or not np.isclose(cdf[0], 0, atol=1e-8) or not np.isclose(cdf[-1], 1, atol=1e-8)):
+                    raise RuntimeError('Invalid model CDF at histogram edges')
                 H, chi2 = binned_scores(plane['counts'], cdf)
             except (ValueError, RuntimeError, FloatingPointError, ZeroDivisionError) as error:
                 row.update(status=f'failed: {error}'.replace('\n', ' '), params='[]')
@@ -573,20 +649,37 @@ def run_comparison(settings=SETTINGS, *, recompute=False, planes=None):
     output_dir = Path(settings['output_dir'])
     score_path, settings_path = output_dir / 'scores.csv', output_dir / 'settings.json'
     record = _settings_record(settings)
+    cached_rows = []
+    job_settings = settings
     if not recompute and score_path.is_file() and settings_path.is_file():
-        if json.loads(settings_path.read_text()) == record:
+        old_record = json.loads(settings_path.read_text())
+        if old_record == record:
             print(f'Loaded cached scores from {score_path}')
             return read_rows(score_path)
-        print('Cached scores used different settings; recomputing')
+        old_models = set(old_record['models'])
+        if (all(old_record.get(k) == record[k] for k in result_keys if k != 'models')
+                and old_models < set(record['models'])):
+            cached_rows = _read_csv(score_path)
+            job_settings = dict(settings, models=tuple(k for k in settings['models'] if k not in old_models))
+            print(f'Reusing cached models; calculating {job_settings["models"]}')
+        else:
+            print('Cached scores used different settings; recomputing')
     planes = load_planes(settings) if planes is None else planes
-    print(f'Scoring {len(planes)} planes x {len(settings["models"])} models', flush=True)
-    jobs = [(plane, settings) for plane in planes]
+    if cached_rows:
+        expected = {(p['realisation'], p['redshift_index'], model, form)
+                    for p in planes for model in old_models for form in settings['forms']
+                    if form != 'moments' or model_classes[model].has_moments_form}
+        actual = [(r['realisation'], int(r['redshift_index']), r['model'], r['form']) for r in cached_rows]
+        if len(actual) != len(expected) or set(actual) != expected:
+            raise ValueError('Cached score rows do not match the requested planes and models; recompute explicitly')
+    print(f'Scoring {len(planes)} planes x {len(job_settings["models"])} models', flush=True)
+    jobs = [(plane, job_settings) for plane in planes]
     if settings['processes'] > 1:
         with Pool(settings['processes']) as pool:
             results = pool.map(_score_job, jobs, chunksize=1)
     else:
         results = [_score_job(job) for job in jobs]
-    rows = [row for plane_rows in results for row in plane_rows]
+    rows = cached_rows + [row for plane_rows in results for row in plane_rows]
     output_dir.mkdir(parents=True, exist_ok=True)
     with score_path.open('w', newline='') as file:
         writer = csv.DictWriter(file, fieldnames=row_names, restval='')
@@ -599,4 +692,4 @@ def run_comparison(settings=SETTINGS, *, recompute=False, planes=None):
 
 
 if __name__ == '__main__':
-    run_comparison(SETTINGS, recompute=True)
+    run_comparison(SETTINGS)

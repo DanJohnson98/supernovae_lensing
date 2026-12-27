@@ -23,7 +23,8 @@ E = 5 * np.log1p(K) / np.log(10)
 S = float(first_order_std(K**2 * V_ETA))
 TRUTH = dict(gev=[-0.03, 0.03, 0.25], shifted_gamma=[0.9 * E, 3., 0.04], shifted_lognormal=[0.9 * E, -2.1, 0.45],
              kappa_lognormal=[1.1 * E, -0.1, 0.45], transformed_lognormal=[0.9 * E, -1.6, 0.4],
-             levy=[0.9 * E, 0.15, 5.5, 1.7], magnification_levy=[0.9 * E, 0.4, 1.5])
+             levy=[0.9 * E, 0.15, 5.5, 1.7], magnification_levy=[0.9 * E, 0.4, 1.5],
+             gig=[0.9 * E, -0.5, (E / S)**2, E])
 
 
 def exact_histogram(model, p, bins=40, total=1e6):
@@ -68,6 +69,22 @@ class ModelTests(unittest.TestCase):
         p, _ = models['kappa_lognormal'].predict(theory)
         np.testing.assert_allclose(p, [E, -np.log1p(V_ETA) / 2, np.sqrt(np.log1p(V_ETA))])
         self.assertAlmostEqual(models['kappa_lognormal'].lower(p), -E)
+
+    def test_gig_prediction_moments_tail_and_support(self):
+        model = make_models(SETTINGS)['gig']
+        p, solutions = model.predict(dict(E=E, s=S))
+        mean, var = model.moments(p)
+        self.assertEqual(solutions, 1)
+        self.assertAlmostEqual(mean, 0, places=9)
+        self.assertAlmostEqual(var, S**2, places=9)
+        self.assertAlmostEqual(p[2] / (2 * p[3]), SETTINGS['tail_rate'])
+        np.testing.assert_allclose(model.cdf(np.array([-np.inf, -E, np.inf]), p), [0, 0, 1])
+        numeric_mean = quad(lambda x: x * model.pdf(x, p), -E, np.inf)[0]
+        numeric_var = quad(lambda x: x**2 * model.pdf(x, p), -E, np.inf)[0]
+        self.assertAlmostEqual(numeric_mean, 0, places=7)
+        self.assertAlmostEqual(numeric_var, var, places=7)
+        narrow, _ = model.predict(dict(E=0.1, s=0.01))
+        np.testing.assert_allclose(model.moments(narrow), [0, 0.01**2], atol=1e-9)
 
     def test_analytic_moments_match_numerical_integration(self):
         levy = make_models(SETTINGS)['levy']
@@ -122,8 +139,8 @@ class RunAndNotebookTests(unittest.TestCase):
             writer.writerows((name, index, z, E, -0.03, 0.03, 0.25, 0.1) for name, index, z in planes)
         with (theory_dir / 'training_summary.csv').open('w', newline='') as file:
             writer = csv.writer(file)
-            writer.writerow(('realisation', 'redshift_index', 'redshift', 'K', 'variance_eta'))
-            writer.writerows((name, index, z, K, V_ETA) for name, index, z in planes)
+            writer.writerow(('realisation', 'redshift_index', 'redshift', 'K', 'variance_eta', 'OM', 'S8', 'h', 'w0'))
+            writer.writerows((name, index, z, K, V_ETA, 0.3, 0.8, 0.7, -1.) for name, index, z in planes)
         with (fit_dir / 'histograms.csv').open('w', newline='') as file:
             writer = csv.writer(file)
             writer.writerow(('realisation', 'redshift_index', 'x_left', 'x_right', 'count'))
@@ -157,9 +174,30 @@ class RunAndNotebookTests(unittest.TestCase):
                 if cell['id'] == 'alt-load':
                     source = source.replace('settings = dict(SETTINGS, processes=1)', 'settings = test_settings')
                     context['test_settings'] = self.settings
+                if cell['id'] == 'levy-cross-validation':
+                    source = source.replace('levy_include_bound = False', 'levy_include_bound = True')
                 exec(source, context)
-        self.assertEqual(len(shown), 5)
+        self.assertEqual(len(shown), 6)
         self.assertIn('Magnification Levy (n=3) (predicted): 3 failed', out.getvalue())
+
+    def test_new_model_extends_existing_cache_without_refitting(self):
+        settings = dict(self.settings, models=('levy',), forms=('predicted',))
+        with redirect_stdout(StringIO()):
+            old = run_comparison(settings)
+        expanded = dict(settings, models=('levy', 'shifted_gamma'))
+        import alt_distributions_cosmo_slics as module
+        score = module._score_job
+
+        def check_new_only(job):
+            self.assertEqual(job[1]['models'], ('shifted_gamma',))
+            return score(job)
+
+        with patch.object(module, '_score_job', side_effect=check_new_only), redirect_stdout(StringIO()):
+            rows = run_comparison(expanded)
+        self.assertEqual(len(rows), len(old) * 2)
+        for before, after in zip(old, [r for r in rows if r['model'] == 'levy']):
+            self.assertEqual(before['H'], after['H'])
+            np.testing.assert_array_equal(before['params'], after['params'])
 
 
 if __name__ == '__main__':
