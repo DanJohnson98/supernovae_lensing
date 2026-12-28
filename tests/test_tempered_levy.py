@@ -5,6 +5,7 @@ import unittest
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import matplotlib
@@ -12,6 +13,7 @@ matplotlib.use('Agg')
 import numpy as np
 from matplotlib import pyplot as plt
 from scipy.integrate import quad
+from scipy.optimize import least_squares
 from scipy.stats import geninvgauss
 
 from fit_cosmo_slics import first_order_std, output_name
@@ -70,12 +72,34 @@ class TemperedLevyTests(unittest.TestCase):
         counts = 1e6 * np.diff(model.cdf(edges, p))
         plane = dict(realisation='00', redshift_index=0, z=1., E=E, s=s, K=.06, v_eta=.25,
                      edges=edges, counts=counts)
-        rows = fit_plane(plane, model.rate)
+        rows = fit_plane(plane, model.rate, forms=('free', 'endpoint', 'moments'))
         for row in rows:
             self.assertEqual(row['status'], 'ok')
             self.assertLess(row['H'], 1e-6)
             np.testing.assert_allclose(json.loads(row['params']), p, rtol=1e-4, atol=1e-6)
-        self.assertEqual([r['n_fit'] for r in rows], [4, 1])
+        self.assertEqual([r['n_fit'] for r in rows], [4, 3, 1])
+
+    def test_nonconverged_optimizer_start_is_reported(self):
+        model = TemperedLevy(SETTINGS['tail_rate'])
+        E, s = 0.1265, 0.065
+        p = model.from_moments(E, 0., s, 2.)
+        edges = np.r_[-np.inf, np.linspace(-0.11, 0.25, 30), np.inf]
+        plane = dict(realisation='00', redshift_index=0, z=1., E=E, s=s, K=.06, v_eta=.25,
+                     edges=edges, counts=1e5 * np.diff(model.cdf(edges, p)))
+        calls = 0
+
+        def sometimes_fails(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return SimpleNamespace(success=False, message='evaluation limit')
+            return least_squares(*args, **kwargs)
+
+        with patch('tempered_levy_cosmo_slics.least_squares', side_effect=sometimes_fails):
+            row = fit_plane(plane, model.rate, forms=('endpoint',))[0]
+        self.assertEqual(row['status'], 'ok')
+        self.assertEqual(row['failed_starts'], 1)
+        self.assertEqual(row['fit_warning'], 'evaluation limit')
 
     def test_runner_writes_separate_cache_without_overwriting(self):
         model = TemperedLevy(SETTINGS['tail_rate'])

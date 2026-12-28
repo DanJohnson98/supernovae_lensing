@@ -172,29 +172,38 @@ class TemperedLevy:
         return np.array([D, D * np.exp(fit.x[0]), fit.x[1], m])
 
 
-def fit_plane(plane, tail_rate):
-    """Fit free and moment-constrained parameters to the same full histogram."""
+def fit_plane(plane, tail_rate, forms=('free', 'moments')):
+    """Fit requested free, endpoint-fixed or moment-constrained models to one histogram."""
+    if not forms or any(form not in ('free', 'endpoint', 'moments') for form in forms):
+        raise ValueError('Choose free, endpoint or moments fit forms')
     E, s = plane['E'], plane['s']
     edges, counts = plane['edges'], plane['counts']
     observed = np.sqrt(counts / counts.sum())
     model = TemperedLevy(tail_rate)
     rows = []
 
-    for form in ('free', 'moments'):
+    for form in forms:
         row = dict(realisation=plane['realisation'], redshift_index=plane['redshift_index'], z=plane['z'],
                    E=E, s=s, K=plane['K'], v_eta=plane['v_eta'], model='tempered_levy', form=form,
                    status='ok', at_bound=False)
         try:
-            if form == 'free':
+            if form in ('free', 'endpoint'):
                 def params(v):
+                    if form == 'endpoint':
+                        return np.array([E, E * np.exp(v[0]), v[1], np.exp(v[2])])
                     return np.array([E * np.exp(v[0]), E * np.exp(v[1]), v[2], np.exp(v[3])])
 
                 bounds = (np.array([np.log(1 / 20), -20., N_BOUNDS[0], np.log(M_BOUNDS[0])]),
                           np.array([np.log(20), 20., N_BOUNDS[1], np.log(M_BOUNDS[1])]))
+                if form == 'endpoint':
+                    bounds = (bounds[0][1:], bounds[1][1:])
                 starts = []
                 for m in (0.5, 1., 2.):
                     p = _UNTEMPERED.from_moments(E, 0., s, m)
-                    starts.append(np.clip([0., np.log(p[1] / E), p[2], np.log(m)],
+                    start = [0., np.log(p[1] / E), p[2], np.log(m)]
+                    if form == 'endpoint':
+                        start = start[1:]
+                    starts.append(np.clip(start,
                                           bounds[0] + 1e-8, bounds[1] - 1e-8))
             else:
                 def params(v):
@@ -210,14 +219,16 @@ def fit_plane(plane, tail_rate):
             fits, failed_starts = [], []
             for start in starts:
                 try:
-                    fits.append(least_squares(residual, start, bounds=bounds, max_nfev=300))
+                    fit = least_squares(residual, start, bounds=bounds, max_nfev=300)
+                    if fit.success:
+                        fits.append(fit)
+                    else:
+                        failed_starts.append(str(fit.message))
                 except (ValueError, RuntimeError, FloatingPointError, OverflowError) as error:
                     failed_starts.append(str(error))
-            successful = [fit for fit in fits if fit.success]
-            if not successful:
-                detail = failed_starts[0] if failed_starts else fits[-1].message
-                raise RuntimeError(f'No Hellinger fit converged: {detail}')
-            fit = min(successful, key=lambda fit: fit.cost)
+            if not fits:
+                raise RuntimeError(f'No Hellinger fit converged: {failed_starts[0]}')
+            fit = min(fits, key=lambda fit: fit.cost)
             p = params(fit.x)
             H, chi2 = binned_scores(counts, model.cdf(edges, p))
             mean, variance = model.moments(p)
