@@ -18,7 +18,7 @@ from cosmo_slics_maps import delta_mu, load_convergence_map
 from fit_cosmo_slics import binned_scores, first_order_std, gev_cdf
 from levy_shape_analysis import features_from_theory, fit_redshift_law_folds, predict_law
 from resolution_cosmo_slics import matched_maps, read_rows
-from tempered_levy_cosmo_slics import M_BOUNDS, TemperedLevy, fit_plane
+from tempered_levy_cosmo_slics import M_BOUNDS, M_CALIBRATION_Z_RANGE, TemperedLevy, fit_plane, m_calibration_mask
 
 
 SETTINGS = dict(
@@ -48,7 +48,7 @@ def _fingerprint(path):
 
 
 def load_calibration(native_dir, requested_names):
-    """Train the native m law, keeping failed and bound-limited targets out."""
+    """Train the native m law on successful, in-range moment fits away from bounds."""
     meta = json.loads((native_dir / 'settings.json').read_text(encoding='utf-8'))
     rate = float(meta['tail_rate'])
     TemperedLevy(rate)
@@ -83,7 +83,9 @@ def load_calibration(native_dir, requested_names):
     if set(groups) != names:
         raise ValueError(f'Missing native moment fits for cosmologies {sorted(names - set(groups))}')
     features = features_from_theory(rows)
-    full, folds = fit_redshift_law_folds(features, np.array(targets), np.array(groups))
+    in_range = m_calibration_mask([row['redshift'] for row in rows])
+    targets = np.where(in_range, targets, np.nan)
+    full, folds = fit_redshift_law_folds(features, targets, np.array(groups))
     return dict(rate=rate, theory=theory, folds=folds, full=full, metadata=meta, theory_path=theory_path,
                 usable=int(np.isfinite(targets).sum()), excluded=int(np.isnan(targets).sum()))
 
@@ -324,7 +326,8 @@ def run(settings=SETTINGS):
     labels = load_all_redshifts(Path(reference_settings['data_dir']) / 'COSMO-SLICS_redshifts.csv')
     if len(labels) != len(realisations):
         raise ValueError('Need lens-redshift labels for every COSMO-SLICS realisation')
-    print(f'Native calibration: {calibration["usable"]} usable, {calibration["excluded"]} excluded; '
+    print(f'Native calibration ({M_CALIBRATION_Z_RANGE[0]:g} <= z <= {M_CALIBRATION_Z_RANGE[1]:g}): '
+          f'{calibration["usable"]} usable, {calibration["excluded"]} excluded; '
           f'fixed lambda={calibration["rate"]:.6g}', flush=True)
     for name in selected:
         reference_path = reference_dir / name / 'resolution_summary.csv'
@@ -339,7 +342,8 @@ def run(settings=SETTINGS):
                       native_settings=_fingerprint(native_dir / 'settings.json'),
                       native_scores=_fingerprint(native_dir / 'scores.csv'),
                       native_theory=_fingerprint(calibration['theory_path']),
-                      maps_dir=str(maps_dir), realisation=name, tail_rate=calibration['rate'])
+                      maps_dir=str(maps_dir), realisation=name, tail_rate=calibration['rate'],
+                      m_calibration_z_range=list(M_CALIBRATION_Z_RANGE))
         if output_path.exists() or metadata_path.exists():
             if not output_path.exists() or not metadata_path.exists():
                 raise RuntimeError(f'{output}: incomplete output; choose a fresh output directory')

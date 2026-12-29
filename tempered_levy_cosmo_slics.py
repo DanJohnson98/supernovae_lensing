@@ -27,9 +27,17 @@ SETTINGS = dict(
 )
 
 M_BOUNDS = (0.25, 20.)
+M_CALIBRATION_Z_RANGE = (0.3, 2.3)
 N_BOUNDS = (-200., 1000.)
 _NODES, _WEIGHTS = leggauss(48)
 _UNTEMPERED = Levy('levy', ALT_SETTINGS)
+
+
+def m_calibration_mask(redshifts):
+    """Select source planes eligible to train the empirical tempered m law."""
+    z = np.asarray(redshifts, dtype=float)
+    low, high = M_CALIBRATION_Z_RANGE
+    return (low <= z) & (z <= high)
 
 
 class TemperedLevy:

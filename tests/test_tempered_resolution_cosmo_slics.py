@@ -54,10 +54,9 @@ class TemperedResolutionTests(unittest.TestCase):
         theory, scores = [], []
         model = TemperedLevy(NATIVE_SETTINGS['tail_rate'])
         for i, name in enumerate(self.names):
-            for index in range(2):
+            for index, z in enumerate((0.8, 2.3, 2.31)):
                 ki = K if name == '00' and index == 0 else K + 0.003 * i + 0.002 * index
                 vi = v if name == '00' and index == 0 else v + 0.02 * i + 0.01 * index
-                z = 0.8 if index == 0 else 1.2
                 ei = 5 * np.log1p(ki) / np.log(10)
                 si = 5 / np.log(10) * ki * np.sqrt(vi)
                 p = model.from_moments(ei, 0., si, 1.4 + 0.1 * i)
@@ -85,6 +84,14 @@ class TemperedResolutionTests(unittest.TestCase):
         second = load_calibration(self.native, self.names)
         np.testing.assert_array_equal(first['folds']['00']['coefficients'], second['folds']['00']['coefficients'])
         self.assertFalse(np.array_equal(first['full']['coefficients'], second['full']['coefficients']))
+
+    def test_native_calibration_includes_upper_boundary_but_not_higher_planes(self):
+        calibration = load_calibration(self.native, self.names)
+        self.assertEqual(calibration['usable'], 6)
+        self.assertEqual(calibration['excluded'], 3)
+        for law in (calibration['full'], *calibration['folds'].values()):
+            self.assertAlmostEqual(np.exp(law['ranges']['log(z)'][1]), 2.3)
+        self.assertIn(('00', 2), calibration['theory'])
 
     def test_array_run_matches_old_sweep_and_notebook_displays(self):
         with patch.dict('os.environ', {'SLURM_ARRAY_TASK_ID': '0'}), \
