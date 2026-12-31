@@ -16,7 +16,7 @@ from matplotlib import pyplot as plt
 from fit_cosmo_slics import first_order_std, output_name
 from LOS_sampling_RayGalGroup import map_name
 from scipy.optimize import least_squares
-from tempered_levy_cosmo_slics import SETTINGS, TemperedLevy
+from tempered_levy_cosmo_slics import MEAN_MODEL, SETTINGS, TemperedLevy, second_order_mean
 from tempered_levy_simulation_comparison import (
     EXTERNAL_COSMOLOGIES, external_plane_theory, fit_individual_parameters, fit_parameter_pairs,
 )
@@ -120,7 +120,8 @@ class SimulationComparisonTests(unittest.TestCase):
             native = root / 'native'
             native.mkdir()
             rate = SETTINGS['tail_rate']
-            (native / 'settings.json').write_text(json.dumps(dict(data_dir=str(root), tail_rate=rate)))
+            (native / 'settings.json').write_text(json.dumps(
+                dict(data_dir=str(root), tail_rate=rate, mean_model=MEAN_MODEL)))
             model = TemperedLevy(rate)
             fits, hist, theory, scores = [], [], [], []
             redshifts = (0.2, 0.3, 1., 2.3, 3.)
@@ -131,7 +132,7 @@ class SimulationComparisonTests(unittest.TestCase):
                     E = 5 * np.log1p(K) / np.log(10)
                     s = float(first_order_std(K**2 * v))
                     m = np.exp(.5) * (s / E)**.4 * z**.1
-                    p = model.from_moments(E, 0., s, m)
+                    p = model.from_moments(E, second_order_mean(s), s, m)
                     edges = np.r_[-np.inf, np.linspace(-.9 * E, 3 * s, 9), np.inf]
                     counts = 1e5 * np.diff(model.cdf(edges, p))
                     fits.append(dict(key, redshift=z, delta_mu_empty=E, gev_nu=0., gev_sigma=.1,
@@ -160,11 +161,18 @@ class SimulationComparisonTests(unittest.TestCase):
                 directory = root / folder
                 directory.mkdir()
                 for label, z in planes:
-                    result = dict(delta_mus=np.linspace(-.1, .1, 200))
+                    result = dict(delta_mus=np.linspace(-.1, .1, 200),
+                                  sampled_kappas=np.linspace(-.05, .05, 200))
                     if z is not None:
                         result['source_redshift'] = z
                     with (directory / f'{label}_results').open('wb') as file:
                         pickle.dump(result, file)
+
+            for group in range(3):
+                with (root / f'0{group}_results').open('wb') as file:
+                    pickle.dump([dict(delta_mus=np.linspace(-.1, .1, 200) * (i + 1),
+                                      sampled_kappas=np.linspace(-.05, .05, 200) * (i + 1))
+                                 for i in range(len(redshifts))], file)
 
             maps = root / 'maps'
             maps.mkdir()
@@ -191,6 +199,33 @@ class SimulationComparisonTests(unittest.TestCase):
                 exec(cells['raygal-diagnostics'], context)
                 exec(cells['parameter-comparison'], context)
                 exec(cells['parameter-pairs'], context)
+                exec(cells['low-z-histograms'], context)
+                exec(cells['width-check'], context)
+                exec(cells['mean-check'], context)
+
+        self.assertEqual(len(context['mean_figure'].axes), 8)
+        for line in context['mean_figure'].axes[1].lines[:1]:
+            np.testing.assert_allclose(line.get_ydata(), 0, atol=1e-12)
+        self.assertAlmostEqual(context['width_rows'][0]['dmu_mean'], 0)
+        self.assertEqual(context['width_rows'][0]['n_samples'], 200)
+
+        widths = context['width_rows']
+        self.assertEqual(len(widths), 3 * len(redshifts) + 6)
+        first = widths[0]
+        self.assertAlmostEqual(first['kappa_meas'], np.linspace(-.05, .05, 200).std())
+        self.assertAlmostEqual(first['dmu_meas'], np.linspace(-.1, .1, 200).std())
+        self.assertAlmostEqual(first['dmu_pred'], context['native_planes'][0]['s'])
+        self.assertAlmostEqual(first['kappa_pred'], first['dmu_pred'] * np.log(10) / 5)
+        self.assertAlmostEqual(first['dmu_linear'], first['kappa_meas'] * 5 / np.log(10))
+
+        panels = context['histogram_panels']
+        self.assertEqual([p['series'] for p in panels],
+                         ['COSMO-SLICS (00)'] * 5 + ['RayGalGroup'] * 2
+                         + ['Takahashi all-sky'] * 2 + ['Euclid Flagship'] * 2)
+        self.assertEqual([p['z'] for p in panels[:5]], list(redshifts))
+        for index, p in enumerate(panels[:5]):
+            self.assertAlmostEqual(p['sample_min'], -.1 * (index + 1))
+        self.assertEqual(len(context['histogram_figure'].axes), 20)
 
         by_z = {row['z']: row for row in checks['resolution_checks']}
         self.assertEqual(by_z[.2]['problems'], [])

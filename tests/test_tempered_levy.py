@@ -18,7 +18,8 @@ from scipy.stats import geninvgauss
 
 from fit_cosmo_slics import first_order_std, output_name
 from alt_distributions_cosmo_slics import Levy, SETTINGS as ALT_SETTINGS
-from tempered_levy_cosmo_slics import SETTINGS, TemperedLevy, fit_plane, run
+from tempered_levy_cosmo_slics import (MEAN_MODEL, SETTINGS, TemperedLevy, fit_plane, run,
+                                     second_order_mean)
 
 
 class TemperedLevyTests(unittest.TestCase):
@@ -67,7 +68,7 @@ class TemperedLevyTests(unittest.TestCase):
     def test_free_and_constrained_fits_recover_synthetic_histogram(self):
         model = TemperedLevy(4 * np.log(10) / 5)
         E, s = 0.1265, 0.065
-        p = model.from_moments(E, 0., s, 2.)
+        p = model.from_moments(E, second_order_mean(s), s, 2.)
         edges = np.r_[-np.inf, np.linspace(-0.11, 0.25, 30), np.inf]
         counts = 1e6 * np.diff(model.cdf(edges, p))
         plane = dict(realisation='00', redshift_index=0, z=1., E=E, s=s, K=.06, v_eta=.25,
@@ -129,7 +130,8 @@ class TemperedLevyTests(unittest.TestCase):
             output = root / 'tempered'
             output.mkdir()
             settings = dict(SETTINGS, data_dir=str(root), output_dir=str(output), processes=1)
-            (output / 'settings.json').write_text(json.dumps({k: v for k, v in settings.items() if k != 'processes'}))
+            (output / 'settings.json').write_text(json.dumps(
+                dict({k: v for k, v in settings.items() if k != 'processes'}, mean_model=MEAN_MODEL)))
             fit_rows, theory_rows, bins, scores = [], [], [], []
             for group in range(4):
                 for index in range(2):
@@ -138,7 +140,7 @@ class TemperedLevyTests(unittest.TestCase):
                     E = 5 * np.log1p(K) / np.log(10)
                     s = float(first_order_std(K**2 * v))
                     m = np.exp(.5 + .4 * np.log(s / E) + .1 * np.log(z))
-                    p = model.from_moments(E, 0, s, m)
+                    p = model.from_moments(E, second_order_mean(s), s, m)
                     edges = np.r_[-np.inf, np.linspace(-.9 * E, 3 * s, 16), np.inf]
                     counts = 1e5 * np.diff(model.cdf(edges, p))
                     base = dict(realisation=name, redshift_index=index)
@@ -171,7 +173,7 @@ class TemperedLevyTests(unittest.TestCase):
                     if cell['cell_type'] == 'code':
                         source = ''.join(cell['source']).replace("plot_realisation = '00'", "plot_realisation = '0'")
                         exec(source, context)
-            self.assertEqual(show.call_count, 3)
+            self.assertEqual(show.call_count, 4)
             self.assertEqual(len(context['predictions']), 8)
             self.assertEqual(context['fold_constants'].shape, (4, 3))
             self.assertIn('0 held-out predictions failed', text.getvalue())

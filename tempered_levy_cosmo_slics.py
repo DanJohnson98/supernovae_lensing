@@ -18,7 +18,7 @@ from fit_cosmo_slics import binned_scores
 
 SETTINGS = dict(
     data_dir=Path('Data', 'COSMO-SLICS'),
-    output_dir=Path('Data', 'COSMO-SLICS', 'tempered_levy_fixed_rate'),
+    output_dir=Path('Data', 'COSMO-SLICS', 'tempered_levy_fixed_rate_second_order_mean'),
     min_z=0.3,
     realisations=None,  # None selects all cosmologies.
     # Source-plane point-source rate; this is an assumption, not fitted to the maps.
@@ -31,6 +31,22 @@ M_CALIBRATION_Z_RANGE = (0.3, 2.3)
 N_BOUNDS = (-200., 1000.)
 _NODES, _WEIGHTS = leggauss(48)
 _UNTEMPERED = Levy('levy', ALT_SETTINGS)
+MEAN_MODEL = 'second_order'
+
+
+def second_order_mean(s):
+    """Mean of x = -delta_mu to second order in kappa, for <kappa> = 0 and s = (5/ln 10) sd(kappa).
+
+    It inherits the pixel window and k cuts used to predict s.
+    """
+    return np.log(10) / 10 * s**2
+
+
+def check_mean_model(metadata, directory):
+    """Reject fit caches made with a different mean condition."""
+    if metadata.get('mean_model') != MEAN_MODEL:
+        raise ValueError(f'{directory}: fits were not made with the {MEAN_MODEL} mean; '
+                         'rerun tempered_levy_cosmo_slics.py')
 
 
 def m_calibration_mask(redshifts):
@@ -215,7 +231,7 @@ def fit_plane(plane, tail_rate, forms=('free', 'moments')):
                                           bounds[0] + 1e-8, bounds[1] - 1e-8))
             else:
                 def params(v):
-                    return model.from_moments(E, 0., s, np.exp(v[0]))
+                    return model.from_moments(E, second_order_mean(s), s, np.exp(v[0]))
 
                 bounds = ([np.log(M_BOUNDS[0])], [np.log(M_BOUNDS[1])])
                 starts = [[np.log(m)] for m in (0.5, 1., 2.)]
@@ -263,6 +279,7 @@ def run(settings=SETTINGS):
     output = Path(settings['output_dir'])
     output.mkdir(parents=True, exist_ok=True)
     metadata = {k: str(v) if isinstance(v, Path) else v for k, v in settings.items() if k != 'processes'}
+    metadata['mean_model'] = MEAN_MODEL
     metadata = json.loads(json.dumps(metadata))
     metadata_path, scores_path = output / 'settings.json', output / 'scores.csv'
     if metadata_path.exists() or scores_path.exists():

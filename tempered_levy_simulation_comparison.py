@@ -12,7 +12,8 @@ from scipy.optimize import least_squares
 from alt_distributions_cosmo_slics import SETTINGS as ALT_SETTINGS, load_planes
 from fit_cosmo_slics import binned_scores, first_order_std, quantile_histogram
 from levy_shape_analysis import features_from_theory, fit_law, predict_law
-from tempered_levy_cosmo_slics import M_BOUNDS, N_BOUNDS, TemperedLevy, m_calibration_mask
+from tempered_levy_cosmo_slics import (M_BOUNDS, N_BOUNDS, TemperedLevy, check_mean_model, m_calibration_mask,
+                                     second_order_mean)
 from transfer_cosmo_slics import default_settings, descriptors, matter_power
 
 
@@ -42,6 +43,7 @@ def _plane_key(row):
 def load_cosmo_slics_reference(native_dir):
     """Rebuild the all-cosmology law from cached moment fits; retain every histogram."""
     meta = json.loads((native_dir / 'settings.json').read_text(encoding='utf-8'))
+    check_mean_model(meta, native_dir)
     data_dir = Path(meta['data_dir'])
     planes = {_plane_key(plane): plane for plane in
               load_planes(dict(ALT_SETTINGS, data_dir=data_dir, min_z=0., realisations=None))}
@@ -147,7 +149,7 @@ def score_planes(records, law, tail_rate):
                      nside=plane.get('nside'), m=float(m), clipped=bool(clipped),
                      outside_training_range=bool(extrapolated), H=np.nan, a=np.nan, n=np.nan, error='')
         try:
-            params = model.from_moments(plane['E'], 0., plane['s'], m)
+            params = model.from_moments(plane['E'], second_order_mean(plane['s']), plane['s'], m)
             cdf = model.cdf(plane['edges'], params)
             h, _ = binned_scores(plane['counts'], cdf)
             if not np.isfinite(h):

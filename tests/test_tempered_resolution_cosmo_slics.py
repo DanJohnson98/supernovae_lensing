@@ -13,7 +13,8 @@ import numpy as np
 from matplotlib import pyplot as plt
 
 from resolution_cosmo_slics import analyse_plane, read_rows
-from tempered_levy_cosmo_slics import SETTINGS as NATIVE_SETTINGS, TemperedLevy
+from tempered_levy_cosmo_slics import (MEAN_MODEL, SETTINGS as NATIVE_SETTINGS, TemperedLevy,
+                                     second_order_mean)
 from tempered_resolution_cosmo_slics import load_calibration, make_figures, run
 
 
@@ -48,7 +49,7 @@ class TemperedResolutionTests(unittest.TestCase):
         old_rows = [dict(realisation='00', redshift_index=0, lens_redshift=0.4, redshift=0.8, **row)
                     for row in analyse_plane(self.kappa, (1, 2), 300, 1, [7, 0, 0], 20, .001, desc)]
         write_rows(self.reference / '00' / 'resolution_summary.csv', old_rows)
-        native_meta = dict(data_dir=str(self.root), tail_rate=NATIVE_SETTINGS['tail_rate'])
+        native_meta = dict(data_dir=str(self.root), tail_rate=NATIVE_SETTINGS['tail_rate'], mean_model=MEAN_MODEL)
         self.native.mkdir()
         (self.native / 'settings.json').write_text(json.dumps(native_meta), encoding='utf-8')
         theory, scores = [], []
@@ -59,7 +60,7 @@ class TemperedResolutionTests(unittest.TestCase):
                 vi = v if name == '00' and index == 0 else v + 0.02 * i + 0.01 * index
                 ei = 5 * np.log1p(ki) / np.log(10)
                 si = 5 / np.log(10) * ki * np.sqrt(vi)
-                p = model.from_moments(ei, 0., si, 1.4 + 0.1 * i)
+                p = model.from_moments(ei, second_order_mean(si), si, 1.4 + 0.1 * i)
                 theory.append(dict(realisation=name, redshift_index=index, redshift=z, K=ki, variance_eta=vi,
                                    OM=.28 + .02 * i, S8=.8, h=.7, w0=-1.))
                 scores.append(dict(realisation=name, redshift_index=index, z=z, K=ki, v_eta=vi,

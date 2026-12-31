@@ -18,14 +18,15 @@ from cosmo_slics_maps import delta_mu, load_convergence_map
 from fit_cosmo_slics import binned_scores, first_order_std, gev_cdf
 from levy_shape_analysis import features_from_theory, fit_redshift_law_folds, predict_law
 from resolution_cosmo_slics import matched_maps, read_rows
-from tempered_levy_cosmo_slics import M_BOUNDS, M_CALIBRATION_Z_RANGE, TemperedLevy, fit_plane, m_calibration_mask
+from tempered_levy_cosmo_slics import (M_BOUNDS, M_CALIBRATION_Z_RANGE, TemperedLevy, check_mean_model, fit_plane,
+                                     m_calibration_mask, second_order_mean)
 
 
 SETTINGS = dict(
     # Existing completed GEV sweep and native tempered-Lévy comparison.
     resolution_dir=Path('Data', 'COSMO-SLICS', 'resolution_study'),
-    native_dir=Path('Data', 'COSMO-SLICS', 'tempered_levy_fixed_rate'),
-    output_dir=Path('Data', 'COSMO-SLICS', 'tempered_levy_resolution_study'),
+    native_dir=Path('Data', 'COSMO-SLICS', 'tempered_levy_fixed_rate_second_order_mean'),
+    output_dir=Path('Data', 'COSMO-SLICS', 'tempered_levy_resolution_study_second_order_mean'),
     # None reuses the map path from the completed GEV sweep.
     maps_dir=None,
 )
@@ -50,6 +51,7 @@ def _fingerprint(path):
 def load_calibration(native_dir, requested_names):
     """Train the native m law on successful, in-range moment fits away from bounds."""
     meta = json.loads((native_dir / 'settings.json').read_text(encoding='utf-8'))
+    check_mean_model(meta, native_dir)
     rate = float(meta['tail_rate'])
     TemperedLevy(rate)
     theory_path = Path(meta['data_dir']) / 'transfer_study_source_z' / 'training_summary.csv'
@@ -146,7 +148,7 @@ def analyse_map(kappa, name, index, references, settings, calibration):
         clipped = bool(clipped[0] or bounded_m != predicted_m[0])
         s = float(first_order_std(pred_kappa))
         try:
-            predicted_params = model.from_moments(E, 0., s, bounded_m)
+            predicted_params = model.from_moments(E, second_order_mean(s), s, bounded_m)
             predicted_status = 'ok'
         except (ValueError, RuntimeError, FloatingPointError, OverflowError) as error:
             predicted_params = None
