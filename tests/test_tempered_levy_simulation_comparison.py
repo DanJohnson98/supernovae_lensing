@@ -156,6 +156,27 @@ class SimulationComparisonTests(unittest.TestCase):
                 self.assertLess(abs(r[f'd{name}']), 1e-2)
         self.assertTrue(all(r['z'] <= .5 for r in context['parameter_rows']))
 
+        figures = context['parameter_figures']
+        self.assertEqual(list(figures), ['D', 'a', 'n', 'm'])
+        groups = [('COSMO-SLICS', group) for group in sorted({r['group'] for r in native})]
+        groups += [('Takahashi all-sky', None), ('Euclid Flagship', None)]
+        for parameter, figure in figures.items():
+            left, right = figure.axes
+            self.assertEqual(len(right.lines), 2 * len(groups))
+            for index, (series, group) in enumerate(groups):
+                rows = sorted((r for r in context['parameter_rows'] if r['series'] == series
+                               and (group is None or r['group'] == group)), key=lambda r: r['z'])
+                np.testing.assert_allclose(left.lines[index].get_ydata(), [r[f'd{parameter}'] for r in rows])
+                predicted, fitted = right.lines[2 * index:2 * index + 2]
+                np.testing.assert_allclose(predicted.get_xdata(), [r['z'] for r in rows])
+                np.testing.assert_allclose(fitted.get_xdata(), [r['z'] for r in rows])
+                np.testing.assert_allclose(predicted.get_ydata(), [r['H_pred'] for r in rows])
+                np.testing.assert_allclose(fitted.get_ydata(), [r[f'H_{parameter}'] for r in rows])
+                self.assertEqual(predicted.get_color(), fitted.get_color())
+                self.assertEqual((predicted.get_linestyle(), fitted.get_linestyle()), ('-', '--'))
+            self.assertEqual(right.get_xlim(), (0, .5))
+            self.assertEqual(right.get_ylim(), figures['D'].axes[1].get_ylim())
+
         self.assertEqual([row['series'] for row in context['diagnostics']],
                          ['RayGalGroup'] * 2 + ['Takahashi all-sky', 'Euclid Flagship'])
         np.testing.assert_allclose(context['law']['coefficients'], [.5, .4, .1], atol=5e-4)
