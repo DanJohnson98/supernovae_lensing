@@ -8,11 +8,13 @@ from unittest.mock import patch
 
 import matplotlib
 import numpy as np
+from astropy.io import fits as astrofits
 
 matplotlib.use('Agg')
 from matplotlib import pyplot as plt
 
 from fit_cosmo_slics import first_order_std, output_name
+from LOS_sampling_RayGalGroup import map_name
 from tempered_levy_cosmo_slics import SETTINGS, TemperedLevy
 from tempered_levy_simulation_comparison import EXTERNAL_COSMOLOGIES, external_plane_theory
 
@@ -94,6 +96,15 @@ class SimulationComparisonTests(unittest.TestCase):
                     with (directory / f'{label}_results').open('wb') as file:
                         pickle.dump(result, file)
 
+            maps = root / 'maps'
+            maps.mkdir()
+            for label, nside in (('0.200000', 4), ('0.250000', 2)):
+                hdu = astrofits.BinTableHDU.from_columns(
+                    [astrofits.Column(name='KAPPA', format='E', array=np.zeros(12 * nside**2))])
+                hdu.header['NSIDE'] = nside
+                hdu.writeto(maps / map_name(label))
+            (maps / map_name('0.200000').replace('nside2048', 'nside4096')).touch()
+
             notebook = json.loads((ROOT / 'tempered_levy_cross_simulation.ipynb').read_text(encoding='utf-8'))
             cells = {c['id']: ''.join(c['source']) for c in notebook['cells'] if c['cell_type'] == 'code'}
             context = {}
@@ -105,7 +116,28 @@ class SimulationComparisonTests(unittest.TestCase):
                     patch.object(plt, 'show'):
                 exec(cells['score'], context)
                 exec(cells['plot'], context)
+                checks = dict(context, maps_dir=maps, map_nside=lambda z: 4)
+                exec(cells['raygal-resolution-check'].replace("Path('..', 'weak_lensing_maps')", 'maps_dir'), checks)
+                exec(cells['raygal-diagnostics'], context)
+                exec(cells['parameter-comparison'], context)
 
+        by_z = {row['z']: row for row in checks['resolution_checks']}
+        self.assertEqual(by_z[.2]['problems'], [])
+        self.assertEqual(by_z[.2]['others'], [map_name('0.200000').replace('nside2048', 'nside4096')])
+        self.assertEqual(by_z[.25]['nside_pix'], 2)
+        self.assertEqual(len(by_z[.25]['problems']), 2)
+        self.assertTrue(by_z[.3]['problems'][0].startswith('missing'))
+        native = [r for r in context['parameter_rows'] if r['series'] == 'COSMO-SLICS']
+        self.assertTrue(native)
+        self.assertTrue({r['z'] for r in native} <= {.2, .3})
+        for r in native:
+            # Exact model histograms: the free fit should recover the predicted parameters.
+            self.assertLess(abs(r['dD']), 1e-3)
+            self.assertLess(abs(r['dm']), .05)
+        self.assertTrue(all(r['z'] <= .5 for r in context['parameter_rows']))
+
+        self.assertEqual([row['series'] for row in context['diagnostics']],
+                         ['RayGalGroup'] * 2 + ['Takahashi all-sky', 'Euclid Flagship'])
         np.testing.assert_allclose(context['law']['coefficients'], [.5, .4, .1], atol=5e-4)
         ax = context['ax']
         self.assertEqual(len(ax.lines), 6)
