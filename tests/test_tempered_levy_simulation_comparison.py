@@ -152,11 +152,12 @@ class SimulationComparisonTests(unittest.TestCase):
 
             external = {
                 'raygal_dir': [('z0.200000', .2), ('z9.500000', 9.5)],
-                'takahashi_dir': [('z1', None), ('z38', None)],
-                'euclid_dir': [('z200', .003281504775), ('z63', 7.379750197998)],
+                'takahashi_dir': [('z1', None), ('z3', None), ('z38', None)],
+                'euclid_dir': [('z200', .003281504775), ('z164', .29214552436), ('z63', 7.379750197998)],
             }
             redshift_csv = root / 'takahasi_redshifts.csv'
-            write_rows(redshift_csv, [dict(ID='zs1', Redshift=.05), dict(ID='zs38', Redshift=5.3)])
+            write_rows(redshift_csv, [dict(ID='zs1', Redshift=.05), dict(ID='zs3', Redshift=.15),
+                                      dict(ID='zs38', Redshift=5.3)])
             for folder, planes in external.items():
                 directory = root / folder
                 directory.mkdir()
@@ -257,7 +258,7 @@ class SimulationComparisonTests(unittest.TestCase):
                 np.testing.assert_allclose(fitted.get_ydata(), [r[f'H_{parameter}'] for r in rows])
                 self.assertEqual(left.lines[index].get_color(), fitted.get_color())
                 self.assertEqual(left.lines[index].get_linestyle(), fitted.get_linestyle())
-            self.assertEqual(right.get_xlim(), (0, .5))
+            self.assertEqual(right.get_xlim(), (.1, .5))
             self.assertEqual(right.get_ylim(), figures['D'].axes[1].get_ylim())
 
         pair_figures = context['pair_figures']
@@ -277,7 +278,7 @@ class SimulationComparisonTests(unittest.TestCase):
                 np.testing.assert_allclose(fitted.get_ydata(), [r['fits'][pair]['H'] for r in rows])
                 self.assertEqual(left.lines[index].get_color(), fitted.get_color())
                 self.assertEqual(left.lines[index].get_linestyle(), fitted.get_linestyle())
-            self.assertEqual(right.get_xlim(), (0, .5))
+            self.assertEqual(right.get_xlim(), (.1, .5))
             self.assertEqual(right.get_ylim(), pair_figures[('D', 'a')].axes[2].get_ylim())
 
         self.assertEqual([row['series'] for row in context['diagnostics']],
