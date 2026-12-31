@@ -13,9 +13,10 @@ from astropy.io import fits as astrofits
 matplotlib.use('Agg')
 from matplotlib import pyplot as plt
 
-from fit_cosmo_slics import first_order_std, output_name
+from fit_cosmo_slics import binned_scores, first_order_std, output_name
 from LOS_sampling_RayGalGroup import map_name
 from scipy.optimize import least_squares
+from scipy.stats import norm
 from tempered_levy_cosmo_slics import MEAN_MODEL, SETTINGS, TemperedLevy, second_order_mean
 from tempered_levy_simulation_comparison import (
     EXTERNAL_COSMOLOGIES, external_plane_theory, fit_individual_parameters, fit_parameter_pairs,
@@ -285,12 +286,20 @@ class SimulationComparisonTests(unittest.TestCase):
                          ['RayGalGroup'] * 2 + ['Takahashi all-sky', 'Euclid Flagship'])
         np.testing.assert_allclose(context['law']['coefficients'], [.5, .4, .1], atol=5e-4)
         ax = context['ax']
-        self.assertEqual(len(ax.lines), 6)
-        for line in ax.lines[:3]:
+        self.assertEqual(len(ax.lines), 12)
+        for line in ax.lines[:6:2]:
             np.testing.assert_array_equal(line.get_xdata(), redshifts)
             self.assertLess(max(line.get_ydata()), 1e-3)
-        for line, scores in zip(ax.lines[3:], context['external_scores'].values()):
+        for line, scores in zip(ax.lines[6::2], context['external_scores'].values()):
             np.testing.assert_array_equal(line.get_xdata(), [row['z'] for row in scores])
             self.assertEqual(len(scores), 2)
             self.assertTrue(all(np.isfinite(row['H']) for row in scores))
             self.assertGreater(line.get_linewidth(), ax.lines[0].get_linewidth())
+        planes = context['external_planes']['RayGalGroup']
+        expected = [binned_scores(p['counts'], norm.cdf(p['edges'], scale=.055 * p['z']))[0] for p in planes]
+        np.testing.assert_allclose(ax.lines[7].get_ydata(), expected)
+        with patch.object(plt, 'show'):
+            exec(cells['plot'].replace('SHOW_RAYGAL = True', 'SHOW_RAYGAL = False'), context)
+        self.assertEqual(len(context['ax'].lines), 10)
+        self.assertFalse(any('RayGal' in line.get_label() for line in context['ax'].lines))
+        plt.close(context['fig'])
