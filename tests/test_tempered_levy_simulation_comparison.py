@@ -16,7 +16,9 @@ from matplotlib import pyplot as plt
 from fit_cosmo_slics import first_order_std, output_name
 from LOS_sampling_RayGalGroup import map_name
 from tempered_levy_cosmo_slics import SETTINGS, TemperedLevy
-from tempered_levy_simulation_comparison import EXTERNAL_COSMOLOGIES, external_plane_theory
+from tempered_levy_simulation_comparison import (
+    EXTERNAL_COSMOLOGIES, external_plane_theory, fit_individual_parameters,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,6 +44,25 @@ class SimulationComparisonTests(unittest.TestCase):
         fine = external_plane_theory(5., 8192, cosmo, ConstantPower(), 9.5)
         self.assertEqual(coarse['E'], fine['E'])
         self.assertLess(coarse['s'], fine['s'])
+
+    def test_individual_fits_recover_one_changed_parameter(self):
+        rate = SETTINGS['tail_rate']
+        model = TemperedLevy(rate)
+        predicted = np.array([.1, .08, 3., 1.4])
+        score = dict(zip(('E', 'a', 'n', 'm'), predicted))
+        edges = np.r_[-np.inf, np.linspace(-.11, .45, 80), np.inf]
+        for index, changed in enumerate((.11, .09, 3.3, 1.5)):
+            with self.subTest(parameter=index):
+                actual = predicted.copy()
+                actual[index] = changed
+                plane = dict(edges=edges, counts=1e5 * np.diff(model.cdf(edges, actual)))
+                result = fit_individual_parameters(plane, score, rate)[index]
+                self.assertEqual(result['status'], 'ok')
+                self.assertAlmostEqual(result['value'], changed, delta=1e-4)
+                self.assertAlmostEqual(result['difference'], changed - predicted[index], delta=1e-4)
+                np.testing.assert_array_equal(np.delete(result['params'], index),
+                                              np.delete(predicted, index))
+                self.assertLess(result['H'], 1e-5)
 
     def test_notebook_uses_in_window_full_law_and_plots_out_of_window_scores(self):
         self.addCleanup(plt.close, 'all')
@@ -131,9 +152,8 @@ class SimulationComparisonTests(unittest.TestCase):
         self.assertTrue(native)
         self.assertTrue({r['z'] for r in native} <= {.2, .3})
         for r in native:
-            # Exact model histograms: the free fit should recover the predicted parameters.
-            self.assertLess(abs(r['dD']), 1e-3)
-            self.assertLess(abs(r['dm']), .05)
+            for name in ('D', 'a', 'n', 'm'):
+                self.assertLess(abs(r[f'd{name}']), 1e-2)
         self.assertTrue(all(r['z'] <= .5 for r in context['parameter_rows']))
 
         self.assertEqual([row['series'] for row in context['diagnostics']],

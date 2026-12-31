@@ -6,11 +6,12 @@ import pickle
 from pathlib import Path
 
 import numpy as np
+from scipy.optimize import least_squares
 
 from alt_distributions_cosmo_slics import SETTINGS as ALT_SETTINGS, load_planes
 from fit_cosmo_slics import binned_scores, first_order_std, quantile_histogram
 from levy_shape_analysis import features_from_theory, fit_law, predict_law
-from tempered_levy_cosmo_slics import M_BOUNDS, TemperedLevy, m_calibration_mask
+from tempered_levy_cosmo_slics import M_BOUNDS, N_BOUNDS, TemperedLevy, m_calibration_mask
 from transfer_cosmo_slics import default_settings, descriptors, matter_power
 
 
@@ -155,3 +156,48 @@ def score_planes(records, law, tail_rate):
             print(f"{plane['series']} z={plane['z']:.8g}: prediction failed: {error}")
         scores.append(score)
     return scores
+
+
+def fit_individual_parameters(plane, score, tail_rate):
+    """Fit each parameter separately, holding the other three at their predicted values."""
+    predicted = np.array([score['E'], score['a'], score['n'], score['m']], dtype=float)
+    if not np.isfinite(predicted).all() or np.any(predicted[[0, 1, 3]] <= 0):
+        raise ValueError('Expected four finite predicted parameters with D, a, m > 0')
+    E = predicted[0]
+    bounds = [(np.log(E / 20), np.log(E * 20)), (np.log(E) - 20, np.log(E) + 20),
+              N_BOUNDS, tuple(np.log(M_BOUNDS))]
+    model = TemperedLevy(tail_rate)
+    counts = np.asarray(plane['counts'], dtype=float)
+    if not np.isfinite(counts).all() or np.any(counts < 0) or counts.sum() <= 0:
+        raise ValueError('Histogram counts must be finite, non-negative and nonempty')
+    observed = np.sqrt(counts / counts.sum())
+    results = []
+    for index, name in enumerate(('D', 'a', 'n', 'm')):
+        positive = index != 2
+        initial = np.log(predicted[index]) if positive else predicted[index]
+        lower, upper = bounds[index]
+        row = dict(parameter=name, value=np.nan, difference=np.nan, H=np.nan,
+                   at_bound=False, status='ok', params=None)
+
+        def residual(value):
+            params = predicted.copy()
+            params[index] = np.exp(value[0]) if positive else value[0]
+            cdf = model.cdf(plane['edges'], params)
+            return np.sqrt(np.maximum(np.diff(cdf), 0)) - observed
+
+        try:
+            fit = least_squares(residual, [initial], bounds=([lower], [upper]),
+                                max_nfev=300, x_scale='jac')
+            if not fit.success:
+                raise RuntimeError(fit.message)
+            params = predicted.copy()
+            params[index] = np.exp(fit.x[0]) if positive else fit.x[0]
+            H, _ = binned_scores(counts, model.cdf(plane['edges'], params))
+            if not np.isfinite(H):
+                raise RuntimeError('Non-finite Hellinger distance')
+            row.update(value=params[index], difference=params[index] - predicted[index], H=H,
+                       at_bound=bool(fit.active_mask.any()), params=params)
+        except (ValueError, RuntimeError, FloatingPointError, OverflowError) as error:
+            row['status'] = 'failed: ' + str(error)
+        results.append(row)
+    return results
