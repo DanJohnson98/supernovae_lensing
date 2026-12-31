@@ -3,6 +3,7 @@
 import csv
 import json
 import pickle
+from itertools import combinations
 from pathlib import Path
 
 import numpy as np
@@ -26,6 +27,7 @@ EXTERNAL_COSMOLOGIES = {
 }
 TAKAHASHI_NSIDE = 16384  # nres14 release
 EUCLID_NSIDE = 8192
+PARAMETER_NAMES = ('D', 'a', 'n', 'm')
 
 
 def _read_csv(path):
@@ -158,8 +160,7 @@ def score_planes(records, law, tail_rate):
     return scores
 
 
-def fit_individual_parameters(plane, score, tail_rate):
-    """Fit each parameter separately, holding the other three at their predicted values."""
+def _parameter_fit_setup(plane, score, tail_rate):
     predicted = np.array([score['E'], score['a'], score['n'], score['m']], dtype=float)
     if not np.isfinite(predicted).all() or np.any(predicted[[0, 1, 3]] <= 0):
         raise ValueError('Expected four finite predicted parameters with D, a, m > 0')
@@ -170,34 +171,86 @@ def fit_individual_parameters(plane, score, tail_rate):
     counts = np.asarray(plane['counts'], dtype=float)
     if not np.isfinite(counts).all() or np.any(counts < 0) or counts.sum() <= 0:
         raise ValueError('Histogram counts must be finite, non-negative and nonempty')
-    observed = np.sqrt(counts / counts.sum())
-    results = []
-    for index, name in enumerate(('D', 'a', 'n', 'm')):
-        positive = index != 2
-        initial = np.log(predicted[index]) if positive else predicted[index]
-        lower, upper = bounds[index]
-        row = dict(parameter=name, value=np.nan, difference=np.nan, H=np.nan,
-                   at_bound=False, status='ok', params=None)
+    return predicted, bounds, model, counts, np.sqrt(counts / counts.sum())
 
-        def residual(value):
-            params = predicted.copy()
-            params[index] = np.exp(value[0]) if positive else value[0]
-            cdf = model.cdf(plane['edges'], params)
-            return np.sqrt(np.maximum(np.diff(cdf), 0)) - observed
 
+def _fit_parameter_subset(plane, setup, indices, starts):
+    predicted, bounds, model, counts, observed = setup
+    lower = [bounds[index][0] for index in indices]
+    upper = [bounds[index][1] for index in indices]
+
+    def encode(params):
+        return [params[index] if index == 2 else np.log(params[index]) for index in indices]
+
+    def decode(values):
+        params = predicted.copy()
+        for index, value in zip(indices, values):
+            params[index] = value if index == 2 else np.exp(value)
+        return params
+
+    def residual(values):
+        cdf = model.cdf(plane['edges'], decode(values))
+        return np.sqrt(np.maximum(np.diff(cdf), 0)) - observed
+
+    row = dict(H=np.nan, at_bound=False, status='ok', params=None, failed_starts=0, fit_warning='')
+    fits, errors = [], []
+    for start in starts:
         try:
-            fit = least_squares(residual, [initial], bounds=([lower], [upper]),
-                                max_nfev=300, x_scale='jac')
-            if not fit.success:
-                raise RuntimeError(fit.message)
-            params = predicted.copy()
-            params[index] = np.exp(fit.x[0]) if positive else fit.x[0]
-            H, _ = binned_scores(counts, model.cdf(plane['edges'], params))
-            if not np.isfinite(H):
-                raise RuntimeError('Non-finite Hellinger distance')
-            row.update(value=params[index], difference=params[index] - predicted[index], H=H,
-                       at_bound=bool(fit.active_mask.any()), params=params)
+            fit = least_squares(residual, encode(start), bounds=(lower, upper), max_nfev=300, x_scale='jac')
+            if fit.success:
+                fits.append(fit)
+            else:
+                errors.append(str(fit.message))
         except (ValueError, RuntimeError, FloatingPointError, OverflowError) as error:
-            row['status'] = 'failed: ' + str(error)
+            errors.append(str(error))
+    row.update(failed_starts=len(errors), fit_warning=errors[0] if errors else '')
+    if not fits:
+        row['status'] = 'failed: ' + errors[0]
+        return row
+    try:
+        fit = min(fits, key=lambda item: item.cost)
+        params = decode(fit.x)
+        H, _ = binned_scores(counts, model.cdf(plane['edges'], params))
+        if not np.isfinite(H):
+            raise RuntimeError('Non-finite Hellinger distance')
+        row.update(H=H, at_bound=bool(fit.active_mask.any()), params=params)
+    except (ValueError, RuntimeError, FloatingPointError, OverflowError) as error:
+        row['status'] = 'failed: ' + str(error)
+    return row
+
+
+def fit_individual_parameters(plane, score, tail_rate):
+    """Fit each parameter separately, holding the other three at their predicted values."""
+    setup = _parameter_fit_setup(plane, score, tail_rate)
+    predicted = setup[0]
+    results = []
+    for index, name in enumerate(PARAMETER_NAMES):
+        row = _fit_parameter_subset(plane, setup, (index,), [predicted])
+        row.update(parameter=name, value=np.nan, difference=np.nan)
+        if row['status'] == 'ok':
+            row.update(value=row['params'][index], difference=row['params'][index] - predicted[index])
+        results.append(row)
+    return results
+
+
+def fit_parameter_pairs(plane, score, tail_rate, individual_fits):
+    """Fit every pair, holding the other parameters fixed at their predictions."""
+    setup = _parameter_fit_setup(plane, score, tail_rate)
+    predicted = setup[0]
+    if len(individual_fits) != len(PARAMETER_NAMES) or any(
+            fit['parameter'] != name for fit, name in zip(individual_fits, PARAMETER_NAMES)):
+        raise ValueError('Expected one-parameter fits in D, a, n, m order')
+    results = []
+    for indices in combinations(range(len(PARAMETER_NAMES)), 2):
+        starts = [predicted]
+        for index in indices:
+            fit = individual_fits[index]
+            if fit['status'] == 'ok':
+                starts.append(fit['params'])
+        row = _fit_parameter_subset(plane, setup, indices, starts)
+        row.update(pair=tuple(PARAMETER_NAMES[index] for index in indices),
+                   differences=np.full(2, np.nan))
+        if row['status'] == 'ok':
+            row['differences'] = row['params'][list(indices)] - predicted[list(indices)]
         results.append(row)
     return results

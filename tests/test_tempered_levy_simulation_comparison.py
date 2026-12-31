@@ -15,9 +15,10 @@ from matplotlib import pyplot as plt
 
 from fit_cosmo_slics import first_order_std, output_name
 from LOS_sampling_RayGalGroup import map_name
+from scipy.optimize import least_squares
 from tempered_levy_cosmo_slics import SETTINGS, TemperedLevy
 from tempered_levy_simulation_comparison import (
-    EXTERNAL_COSMOLOGIES, external_plane_theory, fit_individual_parameters,
+    EXTERNAL_COSMOLOGIES, external_plane_theory, fit_individual_parameters, fit_parameter_pairs,
 )
 
 
@@ -63,6 +64,54 @@ class SimulationComparisonTests(unittest.TestCase):
                 np.testing.assert_array_equal(np.delete(result['params'], index),
                                               np.delete(predicted, index))
                 self.assertLess(result['H'], 1e-5)
+
+    def test_pair_fits_hold_other_parameters_and_recover_joint_change(self):
+        rate = SETTINGS['tail_rate']
+        model = TemperedLevy(rate)
+        predicted = np.array([.1, .08, 3., 1.4])
+        actual = np.array([.11, .08, 3., 1.5])
+        score = dict(zip(('E', 'a', 'n', 'm'), predicted))
+        edges = np.r_[-np.inf, np.linspace(-.11, .45, 80), np.inf]
+        plane = dict(edges=edges, counts=1e5 * np.diff(model.cdf(edges, actual)))
+        individual = fit_individual_parameters(plane, score, rate)
+        results = fit_parameter_pairs(plane, score, rate, individual)
+        names = ('D', 'a', 'n', 'm')
+        self.assertEqual([row['pair'] for row in results],
+                         [('D', 'a'), ('D', 'n'), ('D', 'm'),
+                          ('a', 'n'), ('a', 'm'), ('n', 'm')])
+        for row in results:
+            with self.subTest(pair=row['pair']):
+                self.assertEqual(row['status'], 'ok')
+                indices = [names.index(name) for name in row['pair']]
+                fixed = [i for i in range(4) if i not in indices]
+                np.testing.assert_array_equal(row['params'][fixed], predicted[fixed])
+                np.testing.assert_allclose(row['differences'], row['params'][indices] - predicted[indices])
+                self.assertLessEqual(row['H'], min(individual[i]['H'] for i in indices) + 1e-6)
+        recovered = next(row for row in results if row['pair'] == ('D', 'm'))
+        np.testing.assert_allclose(recovered['params'], actual, atol=1e-4)
+        self.assertLess(recovered['H'], 1e-5)
+
+    def test_pair_fits_report_a_failed_start_and_continue(self):
+        rate = SETTINGS['tail_rate']
+        predicted = np.array([.1, .08, 3., 1.4])
+        score = dict(zip(('E', 'a', 'n', 'm'), predicted))
+        edges = np.r_[-np.inf, np.linspace(-.11, .45, 80), np.inf]
+        plane = dict(edges=edges, counts=1e5 * np.diff(TemperedLevy(rate).cdf(edges, predicted)))
+        individual = fit_individual_parameters(plane, score, rate)
+        calls = 0
+
+        def sometimes_fails(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError('synthetic start failure')
+            return least_squares(*args, **kwargs)
+
+        with patch('tempered_levy_simulation_comparison.least_squares', side_effect=sometimes_fails):
+            results = fit_parameter_pairs(plane, score, rate, individual)
+        self.assertEqual(results[0]['status'], 'ok')
+        self.assertEqual(results[0]['failed_starts'], 1)
+        self.assertIn('synthetic start failure', results[0]['fit_warning'])
 
     def test_notebook_uses_in_window_full_law_and_plots_out_of_window_scores(self):
         self.addCleanup(plt.close, 'all')
@@ -141,6 +190,7 @@ class SimulationComparisonTests(unittest.TestCase):
                 exec(cells['raygal-resolution-check'].replace("Path('..', 'weak_lensing_maps')", 'maps_dir'), checks)
                 exec(cells['raygal-diagnostics'], context)
                 exec(cells['parameter-comparison'], context)
+                exec(cells['parameter-pairs'], context)
 
         by_z = {row['z']: row for row in checks['resolution_checks']}
         self.assertEqual(by_z[.2]['problems'], [])
@@ -176,6 +226,28 @@ class SimulationComparisonTests(unittest.TestCase):
                 self.assertEqual((predicted.get_linestyle(), fitted.get_linestyle()), ('-', '--'))
             self.assertEqual(right.get_xlim(), (0, .5))
             self.assertEqual(right.get_ylim(), figures['D'].axes[1].get_ylim())
+
+        pair_figures = context['pair_figures']
+        self.assertEqual(list(pair_figures), [('D', 'a'), ('D', 'n'), ('D', 'm'),
+                                              ('a', 'n'), ('a', 'm'), ('n', 'm')])
+        for pair, figure in pair_figures.items():
+            left, middle, right = figure.axes
+            self.assertEqual(len(right.lines), 2 * len(groups))
+            for index, (series, group) in enumerate(groups):
+                rows = sorted((r for r in context['pair_rows'] if r['series'] == series
+                               and (group is None or r['group'] == group)), key=lambda r: r['z'])
+                for position, panel in enumerate((left, middle)):
+                    np.testing.assert_allclose(panel.lines[index].get_ydata(),
+                                               [r['fits'][pair]['differences'][position] for r in rows])
+                predicted, fitted = right.lines[2 * index:2 * index + 2]
+                np.testing.assert_allclose(predicted.get_xdata(), [r['z'] for r in rows])
+                np.testing.assert_allclose(fitted.get_xdata(), [r['z'] for r in rows])
+                np.testing.assert_allclose(predicted.get_ydata(), [r['H_pred'] for r in rows])
+                np.testing.assert_allclose(fitted.get_ydata(), [r['fits'][pair]['H'] for r in rows])
+                self.assertEqual(predicted.get_color(), fitted.get_color())
+                self.assertEqual((predicted.get_linestyle(), fitted.get_linestyle()), ('-', '--'))
+            self.assertEqual(right.get_xlim(), (0, .5))
+            self.assertEqual(right.get_ylim(), pair_figures[('D', 'a')].axes[2].get_ylim())
 
         self.assertEqual([row['series'] for row in context['diagnostics']],
                          ['RayGalGroup'] * 2 + ['Takahashi all-sky', 'Euclid Flagship'])
