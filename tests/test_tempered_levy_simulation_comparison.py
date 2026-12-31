@@ -212,18 +212,16 @@ class SimulationComparisonTests(unittest.TestCase):
         groups += [('Takahashi all-sky', None), ('Euclid Flagship', None)]
         for parameter, figure in figures.items():
             left, right = figure.axes
-            self.assertEqual(len(right.lines), 2 * len(groups))
+            self.assertEqual(len(right.lines), len(groups))
             for index, (series, group) in enumerate(groups):
                 rows = sorted((r for r in context['parameter_rows'] if r['series'] == series
                                and (group is None or r['group'] == group)), key=lambda r: r['z'])
                 np.testing.assert_allclose(left.lines[index].get_ydata(), [r[f'd{parameter}'] for r in rows])
-                predicted, fitted = right.lines[2 * index:2 * index + 2]
-                np.testing.assert_allclose(predicted.get_xdata(), [r['z'] for r in rows])
+                fitted = right.lines[index]
                 np.testing.assert_allclose(fitted.get_xdata(), [r['z'] for r in rows])
-                np.testing.assert_allclose(predicted.get_ydata(), [r['H_pred'] for r in rows])
                 np.testing.assert_allclose(fitted.get_ydata(), [r[f'H_{parameter}'] for r in rows])
-                self.assertEqual(predicted.get_color(), fitted.get_color())
-                self.assertEqual((predicted.get_linestyle(), fitted.get_linestyle()), ('-', '--'))
+                self.assertEqual(left.lines[index].get_color(), fitted.get_color())
+                self.assertEqual(left.lines[index].get_linestyle(), fitted.get_linestyle())
             self.assertEqual(right.get_xlim(), (0, .5))
             self.assertEqual(right.get_ylim(), figures['D'].axes[1].get_ylim())
 
@@ -232,20 +230,18 @@ class SimulationComparisonTests(unittest.TestCase):
                                               ('a', 'n'), ('a', 'm'), ('n', 'm')])
         for pair, figure in pair_figures.items():
             left, middle, right = figure.axes
-            self.assertEqual(len(right.lines), 2 * len(groups))
+            self.assertEqual(len(right.lines), len(groups))
             for index, (series, group) in enumerate(groups):
                 rows = sorted((r for r in context['pair_rows'] if r['series'] == series
                                and (group is None or r['group'] == group)), key=lambda r: r['z'])
                 for position, panel in enumerate((left, middle)):
                     np.testing.assert_allclose(panel.lines[index].get_ydata(),
                                                [r['fits'][pair]['differences'][position] for r in rows])
-                predicted, fitted = right.lines[2 * index:2 * index + 2]
-                np.testing.assert_allclose(predicted.get_xdata(), [r['z'] for r in rows])
+                fitted = right.lines[index]
                 np.testing.assert_allclose(fitted.get_xdata(), [r['z'] for r in rows])
-                np.testing.assert_allclose(predicted.get_ydata(), [r['H_pred'] for r in rows])
                 np.testing.assert_allclose(fitted.get_ydata(), [r['fits'][pair]['H'] for r in rows])
-                self.assertEqual(predicted.get_color(), fitted.get_color())
-                self.assertEqual((predicted.get_linestyle(), fitted.get_linestyle()), ('-', '--'))
+                self.assertEqual(left.lines[index].get_color(), fitted.get_color())
+                self.assertEqual(left.lines[index].get_linestyle(), fitted.get_linestyle())
             self.assertEqual(right.get_xlim(), (0, .5))
             self.assertEqual(right.get_ylim(), pair_figures[('D', 'a')].axes[2].get_ylim())
 
