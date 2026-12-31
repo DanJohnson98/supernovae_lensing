@@ -41,6 +41,13 @@ def _fit_constrained(edges, observed, scaled_median):
     return best_fit(residuals, starts, ([-30, -30], [30, 30]))
 
 
+def quantile_histogram(sorted_values, bins):
+    """Return quantile-bin edges and counts from sorted x = -delta_mu samples."""
+    edges = np.unique(np.r_[-np.inf, np.quantile(sorted_values, np.arange(1, bins) / bins), np.inf])
+    counts = np.diff(np.searchsorted(sorted_values, edges, side='left'))
+    return edges, counts
+
+
 def fit_histogram(delta_mus, endpoint, bins, *, constrained=False):
     """Fit negated samples and return bin edges in x = -delta_mu."""
     values = np.asarray(delta_mus, dtype=float)
@@ -53,8 +60,7 @@ def fit_histogram(delta_mus, endpoint, bins, *, constrained=False):
     if np.unique(values).size < 4:
         raise ValueError('Need at least four distinct magnitude shifts to fit a GEV')
 
-    edges = np.unique(np.r_[-np.inf, np.quantile(values, np.arange(1, bins) / bins), np.inf])
-    counts = np.diff(np.searchsorted(values, edges, side='left'))
+    edges, counts = quantile_histogram(values, bins)
     observed = np.sqrt(counts / values.size)
     q25, centre, q75 = np.quantile(values, [0.25, 0.5, 0.75])
     unit = q75 - q25

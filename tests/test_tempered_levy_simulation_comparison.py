@@ -1,0 +1,119 @@
+import csv
+import json
+import pickle
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import matplotlib
+import numpy as np
+
+matplotlib.use('Agg')
+from matplotlib import pyplot as plt
+
+from fit_cosmo_slics import first_order_std, output_name
+from tempered_levy_cosmo_slics import SETTINGS, TemperedLevy
+from tempered_levy_simulation_comparison import EXTERNAL_COSMOLOGIES, external_plane_theory
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class ConstantPower:
+    def P(self, z, k, grid=True):
+        return np.ones((len(z), len(k))) * 3
+
+
+def write_rows(path, rows):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('w', newline='', encoding='utf-8') as file:
+        writer = csv.DictWriter(file, fieldnames=rows[0].keys())
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+class SimulationComparisonTests(unittest.TestCase):
+    def test_external_resolution_changes_theory_width_not_endpoint(self):
+        cosmo = EXTERNAL_COSMOLOGIES['RayGalGroup']
+        coarse = external_plane_theory(5., 2048, cosmo, ConstantPower(), 9.5)
+        fine = external_plane_theory(5., 8192, cosmo, ConstantPower(), 9.5)
+        self.assertEqual(coarse['E'], fine['E'])
+        self.assertLess(coarse['s'], fine['s'])
+
+    def test_notebook_uses_in_window_full_law_and_plots_out_of_window_scores(self):
+        self.addCleanup(plt.close, 'all')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            native = root / 'native'
+            native.mkdir()
+            rate = SETTINGS['tail_rate']
+            (native / 'settings.json').write_text(json.dumps(dict(data_dir=str(root), tail_rate=rate)))
+            model = TemperedLevy(rate)
+            fits, hist, theory, scores = [], [], [], []
+            redshifts = (0.2, 0.3, 1., 2.3, 3.)
+            for group in range(3):
+                for index, z in enumerate(redshifts):
+                    key = dict(realisation=f'0{group}', redshift_index=index)
+                    K, v = .04 + .01 * index, .04 + .01 * group
+                    E = 5 * np.log1p(K) / np.log(10)
+                    s = float(first_order_std(K**2 * v))
+                    m = np.exp(.5) * (s / E)**.4 * z**.1
+                    p = model.from_moments(E, 0., s, m)
+                    edges = np.r_[-np.inf, np.linspace(-.9 * E, 3 * s, 9), np.inf]
+                    counts = 1e5 * np.diff(model.cdf(edges, p))
+                    fits.append(dict(key, redshift=z, delta_mu_empty=E, gev_nu=0., gev_sigma=.1,
+                                     gev_xi=.2, gev_hellinger=.2))
+                    theory.append(dict(key, redshift=z, K=K, variance_eta=v, OM=.28, S8=.8, h=.7, w0=-1.))
+                    hist.extend(dict(key, x_left=l, x_right=r, count=c)
+                                for l, r, c in zip(edges[:-1], edges[1:], counts))
+                    if z >= .3:
+                        if z > 2.3:
+                            p[3] = 15.
+                        scores.append(dict(key, z=z, E=E, s=s, K=K, v_eta=v, model='tempered_levy',
+                                           form='moments', status='ok', at_bound=False, params=json.dumps(p.tolist())))
+            write_rows(root / output_name / 'fit_parameters.csv', fits)
+            write_rows(root / output_name / 'histograms.csv', hist)
+            write_rows(root / 'transfer_study_source_z' / 'training_summary.csv', theory)
+            write_rows(native / 'scores.csv', scores)
+
+            external = {
+                'raygal_dir': [('z0.200000', .2), ('z9.500000', 9.5)],
+                'takahashi_dir': [('z1', None), ('z38', None)],
+                'euclid_dir': [('z200', .003281504775), ('z63', 7.379750197998)],
+            }
+            redshift_csv = root / 'takahasi_redshifts.csv'
+            write_rows(redshift_csv, [dict(ID='zs1', Redshift=.05), dict(ID='zs38', Redshift=5.3)])
+            for folder, planes in external.items():
+                directory = root / folder
+                directory.mkdir()
+                for label, z in planes:
+                    result = dict(delta_mus=np.linspace(-.1, .1, 200))
+                    if z is not None:
+                        result['source_redshift'] = z
+                    with (directory / f'{label}_results').open('wb') as file:
+                        pickle.dump(result, file)
+
+            notebook = json.loads((ROOT / 'tempered_levy_cross_simulation.ipynb').read_text(encoding='utf-8'))
+            cells = {c['id']: ''.join(c['source']) for c in notebook['cells'] if c['cell_type'] == 'code'}
+            context = {}
+            exec(cells['settings'], context)
+            context.update(native_fit_dir=native, takahashi_redshift_file=redshift_csv,
+                           euclid_redshift_file=ROOT / 'redshifts.txt',
+                           **{name: root / name for name in external})
+            with patch('tempered_levy_simulation_comparison.matter_power', return_value=ConstantPower()), \
+                    patch.object(plt, 'show'):
+                exec(cells['score'], context)
+                exec(cells['plot'], context)
+
+        np.testing.assert_allclose(context['law']['coefficients'], [.5, .4, .1], atol=5e-4)
+        ax = context['ax']
+        self.assertEqual(len(ax.lines), 6)
+        for line in ax.lines[:3]:
+            np.testing.assert_array_equal(line.get_xdata(), redshifts)
+            self.assertLess(max(line.get_ydata()), 1e-3)
+        for line, scores in zip(ax.lines[3:], context['external_scores'].values()):
+            np.testing.assert_array_equal(line.get_xdata(), [row['z'] for row in scores])
+            self.assertEqual(len(scores), 2)
+            self.assertTrue(all(np.isfinite(row['H']) for row in scores))
+            self.assertGreater(line.get_linewidth(), ax.lines[0].get_linewidth())

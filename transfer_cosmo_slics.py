@@ -27,15 +27,15 @@ default_settings = dict(pixel_arcsec=36000 / 7745, kmax=20.0, nk=256, nz=64,
 ################################################ Background and power ###################################
 
 def expansion(z, OM, w0, wa):
-    """Flat CPL background, neglecting radiation at the source redshifts z <= 4."""
+    """Flat CPL background, neglecting radiation in the lensing geometry."""
     de = (1 - OM) * (1 + z)**(3 * (1 + w0 + wa)) * np.exp(-3 * wa * z / (1 + z))
     return np.sqrt(OM * (1 + z)**3 + de)
 
 
 def check_cosmology(cosmo):
     values = np.array([cosmo[key] for key in ('OM', 'h', 'sigma8', 'w0', 'wa')])
-    if not np.isfinite(values).all() or not 0.0473 < cosmo['OM'] < 1:
-        raise ValueError('Need finite flat cosmology parameters and 0.0473 < OM < 1')
+    if not np.isfinite(values).all() or not 0 < cosmo.get('omega_b', 0.0473) < cosmo['OM'] < 1:
+        raise ValueError('Need finite flat cosmology parameters and 0 < Omega_b < OM < 1')
     if cosmo['h'] <= 0 or cosmo['sigma8'] <= 0:
         raise ValueError('h and sigma8 must be positive')
     early_matter_fraction = cosmo['OM'] * 101**3 / expansion(100, cosmo['OM'], cosmo['w0'], cosmo['wa'])**2
@@ -43,11 +43,11 @@ def check_cosmology(cosmo):
         raise ValueError('Early dark energy exceeds 2% at z=100; outside this transfer study')
 
 
-def background(z, cosmo, nz=64):
+def background(z, cosmo, nz=64, *, max_source_z=4):
     """Return distance, Born empty-beam scale and the foreground kernel quadrature."""
     check_cosmology(cosmo)
-    if not np.isfinite(z) or not 0 < z <= 4:
-        raise ValueError('This study requires source redshifts 0 < z <= 4')
+    if not np.isfinite(z) or not 0 < z <= max_source_z:
+        raise ValueError(f'This study requires source redshifts 0 < z <= {max_source_z:g}')
     OM, h, w0, wa = [cosmo[key] for key in ('OM', 'h', 'w0', 'wa')]
     solution = solve_ivp(lambda x, y: [1 / expansion(x, OM, w0, wa)], (0, z), [0],
                          rtol=1e-9, atol=1e-11, dense_output=True)
@@ -68,23 +68,28 @@ def background(z, cosmo, nz=64):
 
 
 def matter_power(cosmo, zmax, kmax):
-    """HMcode-2020, massless neutrinos, fixed SLICS baryons and tilt; sigma8 at z=0."""
+    """HMcode-2020 with SLICS defaults for baryons, tilt and neutrinos; sigma8 at z=0."""
     import camb
 
     check_cosmology(cosmo)
     pars = camb.CAMBparams()
     h = cosmo['h']
-    pars.set_cosmology(H0=100 * h, ombh2=0.0473 * h**2,
-                       omch2=(cosmo['OM'] - 0.0473) * h**2, mnu=0, omk=0)
+    omega_b = cosmo.get('omega_b', 0.0473)
+    omega_c = cosmo['OM'] - omega_b - cosmo.get('omega_nu', 0.)
+    if not np.isfinite([omega_b, omega_c]).all() or min(omega_b, omega_c) <= 0:
+        raise ValueError('Need positive finite baryon and cold-dark-matter densities')
+    pars.set_cosmology(H0=100 * h, ombh2=omega_b * h**2,
+                       omch2=omega_c * h**2, mnu=cosmo.get('mnu', 0.), omk=0)
     pars.set_dark_energy(w=cosmo['w0'], wa=cosmo['wa'], dark_energy_model='ppf')
-    pars.InitPower.set_params(As=2e-9, ns=0.969)
+    ns = cosmo.get('ns', 0.969)
+    pars.InitPower.set_params(As=2e-9, ns=ns)
     pars.WantCls = False
     pars.set_matter_power(redshifts=np.linspace(zmax, 0, 48), kmax=kmax * h * 1.05,
                           nonlinear=True, silent=True)
     pars.NonLinearModel.set_params(halofit_version='mead2020')
     results = camb.get_results(pars)
     sigma8 = results.get_sigma8_0()
-    pars.InitPower.set_params(As=2e-9 * (cosmo['sigma8'] / sigma8)**2, ns=0.969)
+    pars.InitPower.set_params(As=2e-9 * (cosmo['sigma8'] / sigma8)**2, ns=ns)
     results.power_spectra_from_transfer(pars.InitPower)
     if not np.isclose(results.get_sigma8_0(), cosmo['sigma8'], rtol=1e-5):
         raise RuntimeError('CAMB sigma8 normalisation failed')
@@ -99,8 +104,8 @@ def square_window(ell, pixel_arcsec):
     return np.mean((np.sinc(argument * np.cos(phi)) * np.sinc(argument * np.sin(phi)))**2, axis=-1)
 
 
-def descriptors(z, cosmo, power, settings):
-    bg = background(z, cosmo, settings['nz'])
+def descriptors(z, cosmo, power, settings, *, max_source_z=4):
+    bg = background(z, cosmo, settings['nz'], max_source_z=max_source_z)
     k = np.unique(np.r_[np.geomspace(2 * np.pi / 505, settings['kmax'], settings['nk']),
                         settings['kmax'] / 2])
     pk = power.P(bg['z_lens'], k, grid=True)

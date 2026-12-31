@@ -13,9 +13,12 @@ SOURCE_REDSHIFTS = (
 )
 
 
+def map_nside(z):
+    return 2048 if z < 0.7 else 4096 if z < 3 else 8192
+
+
 def map_name(redshift_label):
-    z = float(redshift_label)
-    nside = 2048 if z < 0.7 else 4096 if z < 3 else 8192
+    nside = map_nside(float(redshift_label))
     return (f'catalog_boxlen2625_n4096_lcdmw7v2_00000_nside{nside}_0_lambda_normal_'
             f'0.000100_z_{redshift_label}_homogeneous.fits')
 
