@@ -235,6 +235,22 @@ def fit_individual_parameters(plane, score, tail_rate):
     return results
 
 
+def fit_m_only(planes, law, tail_rate):
+    """Fit m alone, holding D, a and n at their values for the law's predicted m."""
+    rows = []
+    for plane, score in zip(planes, score_planes(planes, law, tail_rate)):
+        row = dict(series=plane['series'], z=plane['z'], predicted_m=score['m'], fitted_m=np.nan,
+                   status='failed: ' + score['error'], at_bound=False, H=np.nan)
+        if np.isfinite(score['H']):
+            setup = _parameter_fit_setup(plane, score, tail_rate)
+            fit = _fit_parameter_subset(plane, setup, (PARAMETER_NAMES.index('m'),), [setup[0]])
+            row.update(status=fit['status'], at_bound=fit['at_bound'], H=fit['H'])
+            if fit['status'] == 'ok':
+                row['fitted_m'] = fit['params'][PARAMETER_NAMES.index('m')]
+        rows.append(row)
+    return rows
+
+
 def fit_parameter_pairs(plane, score, tail_rate, individual_fits):
     """Fit every pair, holding the other parameters fixed at their predictions."""
     setup = _parameter_fit_setup(plane, score, tail_rate)

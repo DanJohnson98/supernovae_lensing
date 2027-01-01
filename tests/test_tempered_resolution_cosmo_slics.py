@@ -12,7 +12,9 @@ matplotlib.use('Agg')
 import numpy as np
 from matplotlib import pyplot as plt
 
+from fit_cosmo_slics import quantile_histogram
 from resolution_cosmo_slics import analyse_plane, read_rows
+from tempered_resolution_m_cosmo_slics import run as run_m_only
 from tempered_levy_cosmo_slics import (MEAN_MODEL, SETTINGS as NATIVE_SETTINGS, TemperedLevy,
                                      second_order_mean)
 from tempered_resolution_cosmo_slics import load_calibration, make_figures, run
@@ -125,12 +127,47 @@ class TemperedResolutionTests(unittest.TestCase):
         with patch('tempered_resolution_cosmo_slics.SETTINGS', self.settings), \
                 patch('builtins.display', create=True) as display, redirect_stdout(StringIO()) as text:
             for cell in notebook['cells']:
-                if cell['cell_type'] == 'code':
+                if cell['cell_type'] == 'code' and cell['id'] != 'predicted-m':
                     source = ''.join(cell['source']).replace('selected_cosmologies = None',
                                                               "selected_cosmologies = ['00']")
                     exec(source, context)
         self.assertEqual(display.call_count, 3)
         self.assertIn('2 matched draws', text.getvalue())
+
+        m_settings = dict(self.settings, output_dir=self.root / 'm_only')
+        with patch.dict('os.environ', {'SLURM_ARRAY_TASK_ID': '0'}), \
+                patch('tempered_resolution_m_cosmo_slics.load_convergence_map', return_value=self.kappa), \
+                redirect_stdout(StringIO()):
+            run_m_only(m_settings)
+        m_rows = read_rows(m_settings['output_dir'] / '00' / 'm_only_summary.csv')
+        self.assertEqual([row['block'] for row in m_rows], [1, 2])
+        law = load_calibration(self.native, self.names)['full']
+        for row, sweep in zip(m_rows, rows):
+            self.assertEqual(row['status'], 'ok')
+            self.assertEqual(row['pixel_arcsec'], sweep['pixel_arcsec'])
+            self.assertTrue(np.isfinite(row['fitted_m']))
+        self.assertNotEqual(m_rows[0]['predicted_m'], m_rows[1]['predicted_m'])
+
+        def external_planes(series, directory, redshifts, nside_at_z, bins):
+            x = np.sort(np.random.default_rng(1).normal(0., .03, 500))
+            edges, counts = quantile_histogram(x, bins)
+            theory = dict(redshift=.8, OM=.3, S8=.8, h=.7, w0=-1., K=.06, variance_eta=.16)
+            E = 5 * np.log1p(.06) / np.log(10)
+            # The planes outside the window would fail to fit if they were kept.
+            return [dict(series=series, z=z, E=E, s=.052, theory=theory, edges=edges, counts=counts,
+                         pixel_arcsec=12.) for z in (.2, .8, 3.)]
+
+        with patch('tempered_resolution_cosmo_slics.SETTINGS', self.settings), \
+                patch('tempered_resolution_m_cosmo_slics.SETTINGS', m_settings), \
+                patch('tempered_levy_simulation_comparison.load_external_planes', external_planes), \
+                patch('tempered_levy_simulation_comparison.takahashi_redshifts', return_value={}), \
+                patch.object(plt, 'show'), redirect_stdout(StringIO()) as text:
+            cells = {cell['id']: ''.join(cell['source']) for cell in notebook['cells']}
+            exec(cells['predicted-m'], context)
+        np.testing.assert_array_equal(law['coefficients'], context['calibration']['full']['coefficients'])
+        np.testing.assert_allclose(context['median'], [row['fitted_m'] / row['predicted_m'] for row in m_rows])
+        self.assertEqual(set(context['external_ratios']), {'Euclid Flagship', 'Takahashi all-sky'})
+        self.assertIn('Euclid Flagship: 1/1 usable fits', text.getvalue())
 
         with (self.native / 'scores.csv').open('a') as file:
             file.write('\n')
